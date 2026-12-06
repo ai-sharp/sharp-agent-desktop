@@ -242,11 +242,6 @@ public static partial class FileTools
         if (!isUrl && !Path.Exists(target)) throw new ToolException($"Не найдено: {target}");
         if (c.SandboxRoot != null && (isUrl || File.Exists(target) && !OpensQuietly(target)))
             throw new ToolException("В режиме песочницы можно открывать только папки и документы (не программы, скрипты и ссылки).");
-        if (isUrl && Uri.TryCreate(target, UriKind.Absolute, out var uri) && uri.Scheme is ("http" or "https") && c.OpenUrl is { } openUrl)
-        {
-            openUrl(target);
-            return $"Открыто во встроенном браузере Sharp Agent: {target}";
-        }
         using var process = Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
         return $"Открыто: {target}" + (isUrl ? " (во внешней программе с её сетевыми настройками)" : "");
     }
@@ -295,7 +290,7 @@ public static partial class FileTools
     static ConfirmRequest? ConfirmOpen(ToolArgs a, ToolContext c)
     {
         var raw = a.Required("path");
-        if (IsBrowserUrl(raw)) return new("Открыть ссылку во встроенном браузере?", raw.Trim(), "Открыть", Note: "Ссылка откроется во вкладке Sharp Agent.");
+        if (IsBrowserUrl(raw)) return new("Открыть ссылку во внешнем браузере?", raw.Trim(), "Открыть", Note: "Ссылка откроется в браузере по умолчанию.");
         if (IsWebUrl(raw)) return new("Открыть ссылку во внешней программе?", raw.Trim(), "Открыть", Note: "Системная программа использует собственные сетевые настройки.");
         var path = c.Resolve(raw);
         return c.SandboxRoot != null || Directory.Exists(path) || OpensQuietly(path) ? null

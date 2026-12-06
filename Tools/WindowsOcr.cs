@@ -58,7 +58,7 @@ static class WindowsOcr
             $stream.Dispose()
             $file.Dispose()
             """, context, ct, 30, saveLog: false);
-        if (ToolRegistry.CommandFailed(result)) throw new ToolException("Не удалось распознать текст через Windows OCR:\n" + AgentRunner.Clip(result, 1000));
+        if (ToolRegistry.CommandFailed(result)) throw new ToolException("Не удалось распознать текст через Windows OCR:\n" + ChatPresentation.Clip(result, 1000));
         return "Распознанный текст и координаты первого слова каждой строки. Распознавание может ошибаться.\n" + result.Split('\n', 2).Last().Trim();
     }
 
@@ -111,7 +111,7 @@ static class WindowsOcr
             [Environment]::Exit(0)
             """, context, ct, 55, saveLog: false);
         if (ToolRegistry.CommandFailed(result)) throw new ToolException(Tr("Windows OCR для PDF недоступен.\n", "Windows PDF OCR is unavailable.\n") +
-            AgentRunner.Clip(result, 1_200));
+            ChatPresentation.Clip(result, 1_200));
         return result.Contains("=== PDF ", StringComparison.Ordinal) ? result[result.IndexOf("=== PDF ", StringComparison.Ordinal)..].Trim() : "";
     }
 

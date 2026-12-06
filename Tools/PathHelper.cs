@@ -74,6 +74,11 @@ public static class PathHelper
     static string? FinalName(string path)
     {
         using var handle = CreateFile(path, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, FileMode.Open, BackupSemantics, IntPtr.Zero);
+        return FinalName(handle);
+    }
+
+    internal static string? FinalName(SafeFileHandle handle)
+    {
         if (handle.IsInvalid) return null;
         var buffer = new char[1024];
         return Text(buffer, GetFinalPathNameByHandle(handle, buffer, 1024, 0)) is not { } final ? null

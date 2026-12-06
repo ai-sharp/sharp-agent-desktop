@@ -7,105 +7,78 @@ using SharpAgent.Core;
 using SharpAgent.Tools;
 
 System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
-var root = Path.Combine(AppContext.BaseDirectory, "checks-" + Guid.NewGuid().ToString("N"));
-Directory.CreateDirectory(root);
-if (args is ["--benchmark", var report])
+using (var interrupted = new CancellationTokenSource())
 {
-    await LocalBenchmark.RunAsync(root, report);
-    return;
-}
-Migration(root);
-VoiceReplies();
-await VoiceScriptsAsync();
-await ComputerInventoryAsync(root);
-await ChatReconnectAsync();
-await ResponsesReasoningAsync();
-await VoiceDownloadResumeAsync(root);
-await AppUpdateResumeAsync(root);
-await ReplyLanguagesAsync(root);
-await NextActionsAsync(root);
-await ChatTitlesAsync(root);
-await ReadsAndIndexAsync(root);
-await AgentBudgetAsync(root);
-await DelegatedStepsAsync(root);
-RequestComponents();
-ResearchLabels();
-await ToolExpansionAsync(root);
-await RepeatedInspectionAsync(root);
-await WebResearchChecks.RunAsync(root);
-await SavedOutputsAsync(root);
-await CodexWorkflowAsync(root);
-await BackgroundCompactionAsync(root);
-await ProtectedContextAsync(root);
-await ConcurrentTaskAccessAsync(root);
-await ContextBenchmarkAsync(root);
-await LocalWorkflowsAsync(root);
-await WatcherAsync(root);
-await SemanticTestsAsync(root);
-await ContractAndCoverageAsync(root);
-WorkspaceMentions(root);
-await UiChecksAsync(root);
-await LocalIntelligenceChecksAsync(root);
-await FinalLocalChecks.RunAsync(root);
-MemoryAndCache(root);
-if (Environment.GetEnvironmentVariable("SHARP_AGENT_TEST_NATIVE") == "1") await NativeChecks.RunAsync(root);
-Console.WriteLine("Sharp Agent: migration, DPAPI, file reads, project index, local routing and model budget passed.");
-
-static async Task ResponsesReasoningAsync()
-{
-    using var client = new OpenAiResponsesClient("fixture");
-    using var stream = new StringReader("""
-        data: {"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"Проверяю"}
-        data: {"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":" проект."}
-        data: {"type":"response.output_text.delta","output_index":1,"delta":"Готово."}
-        data: {"type":"response.output_item.done","output_index":1,"item":{"type":"message","content":[{"type":"output_text","text":"Готово."}]}}
-        data: {"type":"response.completed","response":{"status":"completed"}}
-        """);
-    var progress = new List<ModelProgress>();
-    var speech = new List<string?>();
-    var result = await client.ReadResponseAsync(stream, null, (text, _) => speech.Add(text), progress.Add, default, () => { });
-    Check(progress.FirstOrDefault()?.Reasoning == "Проверяю" && result.Progress?.Reasoning == "Проверяю проект." && speech.SequenceEqual(["Готово."]),
-        "partial reasoning appears as progress, survives completion and stays outside the answer stream");
-}
-
-static async Task ChatReconnectAsync()
-{
-    var draft = "";
-    string? reasoning = null;
-    var attempts = 0;
-    var result = await ApiException.RetryAsync((_, _, text, progress) =>
-    {
-        attempts++;
-        if (attempts == 1)
-        {
-            text("Незавершённый", false);
-            progress(new(Reasoning: "Проверяю"));
-        }
-        if (attempts < 6)
-            throw new ApiException("Disconnected", retryable: true, retryAfter: TimeSpan.Zero) { ConnectionInterrupted = true };
-        text("Полный ответ", false);
-        return Task.FromResult(new ChatResult(new(), "stop", new(10, 10), null));
-    }, _ => false, (text, _) => draft = text == null ? "" : draft + text, progress => reasoning = progress.Reasoning,
-        (attempt, total) => Check(draft == "Незавершённый" && reasoning == "Проверяю" && attempt <= total,
-            "retries preserve the draft and progress until the replacement response starts"), default, recoverConnection: true);
-    Check(draft == "Полный ответ" && reasoning == null && result.Usage?.Requests == 6,
-        "a recovered response replaces the interrupted draft and counts every request");
-    using var stop = new CancellationTokenSource();
-    attempts = 0;
+    interrupted.Cancel();
     try
     {
-        await ApiException.RetryAsync((_, _, _, _) =>
-        {
-            attempts++;
-            throw new HttpRequestException(HttpRequestError.ConnectionError, "Disconnected");
-        }, _ => false, (_, _) => { }, _ => { }, (_, _) => stop.Cancel(), stop.Token, recoverConnection: true);
-        throw new Exception("Reconnect should have been cancelled");
+        SpeechPlayback.Play([0], 24000, interrupted.Token, null, null, false);
+        throw new InvalidOperationException("Cancelled speech must not start playback.");
     }
-    catch (OperationCanceledException) when (stop.IsCancellationRequested)
-    {
-        Check(attempts == 1, "Stop cancels reconnect before another request starts");
-    }
+    catch (OperationCanceledException) when (interrupted.IsCancellationRequested) { }
 }
+var root = Path.Combine(AppContext.BaseDirectory, "checks-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(root);
+Check(UsageInfo.Read(JsonUtil.ParseObject("""{"input_tokens":120,"output_tokens":30,"cache_read_tokens":50}""")!) == new UsageInfo(120, 30, 50),
+    "Hermes usage counters appear in the Desktop totals");
+Check(UsageInfo.Read(new()) == new UsageInfo(0, 0, Requests: 0), "missing usage does not count as a zero-token run");
+var onlyTotal = UsageInfo.Read(JsonUtil.ParseObject("""{"total_tokens":127}""")!);
+Check(onlyTotal.Requests == 1 && onlyTotal.Add(new UsageInfo(10, 5)).TotalTokens == 142,
+    "chat totals include runs that only report total_tokens");
+Check(ServerConversation.RunElapsed(JsonUtil.ParseObject("""{"created_at":"2026-12-06T09:00:00Z","updated_at":"2026-12-06T09:09:08Z"}""")!) == TimeSpan.FromSeconds(548),
+    "server timestamps retain elapsed time for historical answers");
+var selectedProject = Path.Combine(root, "agentai");
+var desktopProject = Path.Combine(selectedProject, "sharp-agent-desktop");
+var desktopData = Path.Combine(desktopProject, "data");
+Put(Path.Combine(desktopProject, "README.md"), "source");
+Put(Path.Combine(desktopProject, ".env"), "test secret");
+Put(Path.Combine(desktopData, "state.json"), "{}");
+var projectContext = new ToolContext { WorkingDirectory = selectedProject, AppFolder = desktopData };
+JsonNode Project(string operation, string path) => System.Text.Json.JsonSerializer.SerializeToNode(
+    LocalProjectAccess.Read(projectContext, selectedProject, operation, path, 0))!;
+Check(JsonUtil.Str(Project("project_list", ".")["content"]) == "sharp-agent-desktop/" &&
+    JsonUtil.Str(Project("project_list", "sharp-agent-desktop/")["content"]) == "README.md" &&
+    JsonUtil.Str(Project("project_read", "sharp-agent-desktop/README.md")["content"]) == "source" &&
+    JsonUtil.Str(Project("project_read", "sharp-agent-desktop/.env")["status"]) == "denied" &&
+    JsonUtil.Str(Project("project_list", "sharp-agent-desktop/data")["status"]) == "denied" &&
+    JsonUtil.Str(Project("project_list", "../")["status"]) == "denied", "the parent project exposes Desktop source but not data or paths outside the selection");
+const string patch = "*** Begin Patch\n*** Add File: sharp-agent-desktop/bridge-test.txt\n+hello\n*** End Patch";
+async Task<JsonNode> LocalOperation(string kind, string path, string content, bool allow) =>
+    System.Text.Json.JsonSerializer.SerializeToNode(await LocalProjectAccess.ExecuteAsync(projectContext, selectedProject, kind, path, content, 10,
+        (_, _) => Task.FromResult(allow), default))!;
+var patched = Path.Combine(desktopProject, "bridge-test.txt");
+await LocalOperation("project_patch", ".", patch, allow: false);
+Check(!File.Exists(patched), "denied project patch leaves the workspace unchanged");
+var applied = await LocalOperation("project_patch", ".", patch, allow: true);
+Check(JsonUtil.Str(applied["status"]) == "ok" && File.ReadAllText(patched).Trim() == "hello", "approved project patch writes inside selected root");
+var escaped = await LocalOperation("project_patch", ".", patch.Replace("sharp-agent-desktop/bridge-test.txt", "../escaped.txt"), allow: true);
+Check(JsonUtil.Str(escaped["status"]) == "denied" && !File.Exists(Path.Combine(root, "escaped.txt")), "project patch rejects crossing the selected boundary");
+var command = await LocalOperation("project_command", "sharp-agent-desktop", "Get-Content -LiteralPath 'bridge-test.txt'", allow: true);
+Check(JsonUtil.Str(command["status"]) == "ok" && JsonUtil.Str(command["content"])?.Contains("hello") == true, "approved Windows command uses selected working directory and returns its output");
+Migration(root);
+VoiceReplies();
+VoiceLanguage();
+await ComputerInventoryAsync(root);
+await ComputerLaunchAsync(root);
+await VoiceDownloadResumeAsync(root);
+await AppUpdateResumeAsync(root);
+ReplyLanguages();
+await ReadsAsync(root);
+ResearchLabels();
+await VerificationResultsAsync(root);
+await WebResearchChecks.RunAsync();
+await SavedOutputsAsync(root);
+await CodexWorkflowAsync(root);
+await ConcurrentTaskAccessAsync(root);
+await LocalWorkflowsAsync(root);
+await ContractAndCoverageAsync(root);
+WorkspaceMentions(root);
+
+await LocalIntelligenceChecksAsync(root);
+await FinalLocalChecks.RunAsync(root);
+CacheChecks(root);
+if (Environment.GetEnvironmentVariable("SHARP_AGENT_TEST_NATIVE") == "1") await NativeChecks.RunAsync(root);
+Console.WriteLine(ProjectVerification.SharpAgentTestsPassed);
 
 static void Migration(string root)
 {
@@ -142,12 +115,11 @@ static void Migration(string root)
         File.Exists(Path.Combine(partial, "data", "state.json")), "partial destination is never silently accepted or overwritten");
 }
 
-static async Task ReadsAndIndexAsync(string root)
+static async Task ReadsAsync(string root)
 {
     var working = Path.Combine(root, "project");
     var data = Path.Combine(root, "private", "data");
     var context = new ToolContext { WorkingDirectory = working, AppFolder = data, LogsFolder = Path.Combine(data, "logs") };
-    Directory.CreateDirectory(context.CodeIndexFolder);
     Put(Path.Combine(data, ".env"), "PRIVATE=secret");
     var path = Path.Combine(working, "Проект.cs");
     Put(path, "class Example\n{\n    public int ExampleMethod() => 1;\n}");
@@ -160,134 +132,10 @@ static async Task ReadsAndIndexAsync(string root)
     var first = await tools.ExecuteAsync("local_batch", LocalBatch("ranges", args), null, default);
     Check(first.Output.Contains("=> 1;") && !first.Output.Contains("PRIVATE") && first.Output.Contains("Ошибка"), "batch execution and secret guard");
     Check(first.Output.Split("=> 1;").Length == 2, "overlapping line ranges are returned once");
-    bool roslynInstalled = LocalDeveloperTools.ParserVersion.Length > 0;
-    var index = await ProjectSourceIndex.UpdateAsync(context, working, context.CodeIndexFolder, ["Проект.cs"], true, default);
-    Check(index["Проект.cs"].Syntax.Symbols.Any(symbol => symbol.Name == "ExampleMethod"), "indexed C# symbol");
-    Check(!roslynInstalled || index["Проект.cs"].Roslyn, "Roslyn index when SDK is usable");
-    Check(File.Exists(Path.Combine(context.DatabaseFolder, "projects.db")), "system SQLite database");
-    var largeDiff = "@@ -1,1 +1,1 @@\n" + string.Concat(Enumerable.Range(0, 80).Select(i => "+value" + i + "\n"));
-    var preview = AgentRunner.EditPreview(largeDiff);
-    Check(preview != null && preview.Contains("неполный diff") && preview.Contains("пропущено"),
-        "large edit previews remain explicitly partial rather than disappearing");
-    var secondIndex = await ProjectSourceIndex.UpdateAsync(context, working, context.CodeIndexFolder, ["Проект.cs"], true, default);
-    Check(index["Проект.cs"].Hash == secondIndex["Проект.cs"].Hash, "read persisted index");
     Put(path, "class Example\n{\n    public int ExampleMethod() => 22;\n}");
     var second = await tools.ExecuteAsync("local_batch", LocalBatch("ranges", args), null, default);
     Check(second.Output.Contains("=> 22;"), "batch reads refresh file snapshots");
-    var removed = await ProjectSourceIndex.UpdateAsync(context, working, context.CodeIndexFolder, [], true, default);
-    Check(removed.Count == 0, "deleted entries removed");
-}
 
-static async Task AgentBudgetAsync(string root)
-{
-    var context = new ToolContext { WorkingDirectory = root, AppFolder = Path.Combine(root, "private", "data") };
-    var store = new ChatStore(Path.Combine(root, "chats"), Path.Combine(root, "logs"));
-    var agent = new AgentRunner(new ToolRegistry(context), store) { IsTemporary = true, RussianLanguage = true };
-    bool received = false;
-    agent.AssistantText += (text, _, _) => received |= text == root;
-    await agent.RunAsync("покажи рабочую папку", [], "fake", default);
-    Check(received, "local route without provider");
-    using var provider = new FakeProvider(100_000, 4);
-    agent.Api = provider;
-    string? stop = null;
-    agent.Stopped += text => stop = text;
-    await agent.RunAsync("Исследуй файлы", [], "fake", default);
-    Check(provider.Calls == 5 && stop == null && !agent.CanContinue, "usage does not impose a fixed turn budget");
-    var totals = agent.Totals();
-    Check(totals.PromptTokens == 500_000 && totals.CachedTokens == 5_000 && totals.ReasoningTokens == 50 && totals.Requests == 5, "telemetry retains cache and reasoning");
-    using var cheap = new FakeProvider(30, 32);
-    agent.Api = cheap;
-    await agent.RunAsync("Исследуй файлы", [], "fake", default);
-    Check(cheap.Calls == 33 && stop == null && !agent.CanContinue, "agent completes more than 24 tool steps");
-}
-
-static async Task ContextBenchmarkAsync(string root)
-{
-    for (int i = 1; i <= 24; i++)
-        Put(Path.Combine(root, $"source_{i}.txt"), string.Join("\n", Enumerable.Repeat("Проверяемый фрагмент исходного кода " + new string('x', 360), 70)));
-    var context = new ToolContext { WorkingDirectory = root, AppFolder = Path.Combine(root, "private", "data") };
-    using var provider = new FakeProvider(null, 24);
-    var agent = new AgentRunner(new ToolRegistry(context), new ChatStore(Path.Combine(root, "chats"), Path.Combine(root, "logs")))
-        { Api = provider, IsTemporary = true };
-    var timer = System.Diagnostics.Stopwatch.StartNew();
-    await agent.RunAsync("sentinel: сохрани исходное требование", [], "fake", default);
-    Check(provider.Calls == 25 && provider.PeakInput < 27_000 && !agent.CanContinue, "large tool results fit without a summary when local previews suffice");
-    Console.WriteLine($"Context replay: {provider.Calls} requests, {provider.TotalInput:N0} estimated input, {provider.PeakInput:N0} peak, {timer.ElapsedMilliseconds} ms.");
-}
-
-static async Task DelegatedStepsAsync(string root)
-{
-    using var provider = new SubagentProvider();
-    var context = new ToolContext { WorkingDirectory = root, AppFolder = Path.Combine(root, "subagent-data") };
-    var agent = new AgentRunner(new ToolRegistry(context), new ChatStore(Path.Combine(root, "subagent-history"), root))
-        { Api = provider, IsTemporary = true, UseSubagents = true };
-    await agent.RunAsync("Use a subagent to review fixture paths.", [], "fake", default);
-    Check(provider.WorkerCalls == 7 && !agent.CanContinue && agent.History.Any(message =>
-        AgentRunner.Role(message) == "tool" && message["content"]?.ToString().Contains("All fixture paths checked.") == true),
-        "delegated work completes beyond the old step cap");
-}
-
-static async Task ChatTitlesAsync(string root)
-{
-    const string question = "Почему у листьев меняется цвет осенью?", title = "Осенняя окраска листьев";
-    var context = new ToolContext { WorkingDirectory = root, AppFolder = Path.Combine(root, "private", "data") };
-    var store = new ChatStore(Path.Combine(root, "titles"), Path.Combine(root, "logs"));
-    var result = new ChatResult(new JsonObject { ["content"] = $"«{title}»" }, "stop", new UsageInfo(8, 3), null);
-    using var provider = new TitleProvider(Task.FromResult(result));
-    var agent = new AgentRunner(new ToolRegistry(context), store) { Api = provider };
-    int changes = 0;
-    agent.ChatTitleChanged += () => changes++;
-    await agent.RunAsync(question, [], "fake", default);
-    Check(agent.Title == title && store.Load(agent.ChatPath!).Title == title && provider.Subject == question && changes == 1 &&
-        agent.Totals().Requests == 1, "generated title is saved and its usage is recorded");
-    await agent.RunAsync(question, [], "fake", default);
-    agent.NewChat();
-    agent.AutoChatTitles = false;
-    await agent.RunAsync(question, [], "fake", default);
-    Check(agent.DisplayTitle == question && provider.TitleCalls == 1, "only a new chat with automatic titles enabled requests a title");
-    var pending = new TaskCompletionSource<ChatResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-    using var delayed = new TitleProvider(pending.Task);
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-    agent.NewChat();
-    agent.AutoChatTitles = true;
-    agent.Api = delayed;
-    var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    agent.AssistantText += (_, _, _) => answered.TrySetResult();
-    var run = agent.RunAsync(question, [], "fake", timeout.Token);
-    await answered.Task.WaitAsync(timeout.Token);
-    Check(agent.DisplayTitle == question, "a pending title shows the first message immediately");
-    await agent.RenameAsync("Моё название");
-    pending.SetResult(result);
-    await run;
-    Check(delayed.TitleCalls == 1 && agent.Title == "Моё название" && store.Load(agent.ChatPath!).Title == agent.Title && changes == 1,
-        "a pending automatic title allows the answer and preserves a manual rename");
-    const string greeting = "але тут тыт?";
-    using var echo = new TitleProvider(Task.FromResult(new ChatResult(new JsonObject { ["content"] = "«але тут тыт»" }, "stop", null, null)));
-    agent.NewChat();
-    agent.Api = echo;
-    agent.Provider = AgentProvider.ChatGpt;
-    agent.RussianLanguage = true;
-    await agent.RunAsync(greeting, [], "fake", default);
-    var path = agent.ChatPath!;
-    Check(echo.TitleCalls == 1 && echo.TitleTokenLimit == null && echo.TitlePrompt?.Contains("use Russian.") == true &&
-        echo.ReplyPrompt?.Contains("Otherwise reply in Russian.") == true && agent.Title == null && agent.DisplayTitle == greeting && store.Load(path).Title == null,
-        "a rejected automatic title leaves the first message as the display title");
-    var pendingTitle = store.Load(path);
-    await pendingTitle.Messages.SaveAsync(path, pendingTitle.Model, "Новый чат", pendingTitle.WorkMode);
-    Check(store.Load(path).Title == null && ChatStore.Summaries([new FileInfo(path)]).Single().Title == greeting,
-        "legacy pending titles use the first message in opened chats and the sidebar");
-    using var recovered = new TitleProvider(Task.FromResult(new ChatResult(new JsonObject { ["content"] = "Проверка связи" }, "stop", null, null)));
-    agent.Api = recovered;
-    await agent.OpenAsync(path);
-    await agent.RunAsync("Да, проверяю связь.", [], "fake", default);
-    Check(recovered.Subject == greeting && recovered.TitleCalls == 1 && store.Load(path).Title == "Проверка связи",
-        "a pending title is retried after a reload and the generated topic is saved");
-    await agent.RunAsync("Спасибо.", [], "fake", default);
-    Check(recovered.TitleCalls == 1, "completed titles are not generated again");
-    Put(ChatJournal.LegacyPath(path), "{}");
-    store.DeleteForever(path);
-    Check(!File.Exists(path) && !File.Exists(ChatJournal.IndexPath(path)) && !File.Exists(ChatJournal.LegacyPath(path)),
-        "permanent chat deletion removes its journal and sidecars");
 }
 
 static void Put(string path, string value)
@@ -319,8 +167,6 @@ static async Task CodexWorkflowAsync(string root)
     var names = registry.Definitions.Select(item => item?["function"]?["name"]?.ToString()).ToArray();
     Check(names.Contains("exec_command") && names.Contains("apply_patch") &&
         !names.Intersect(["search_text", "read_file", "read_many", "edit_file", "run_command"]).Any(), "old tool schemas removed");
-    Check(SystemPrompt.Base(true).Contains("apply_patch") && !SystemPrompt.Base(false).Contains("apply_patch") &&
-        SystemPrompt.Base(false).Length < SystemPrompt.Base(true).Length, "Work and Chat own embedded prompts");
     var source = Path.Combine(work, "source.txt");
     Put(source, "alpha\r\nneedle\r\nomega\r\n");
     Put(Path.Combine(work, "move.txt"), "move");
@@ -393,19 +239,6 @@ static async Task CodexWorkflowAsync(string root)
     var finished = await registry.ExecuteAsync("exec_command", pollArgs,
         _ => throw new InvalidOperationException("Polling must not ask for command approval"), default);
     Check(CommandLog.ResultOf(finished.Output) == "код 0" && finished.Output.Contains("finished"), "one poll waits locally for the final result");
-    var submitted = JsonNode.Parse("""
-        [{"id":"first","function":{"name":"exec_command","arguments":{"command":"Start-Sleep -Milliseconds 700; Write-Output first-finished","yield_ms":100}}},
-         {"id":"second","function":{"name":"exec_command","arguments":"{\"command\":\"Write-Output second-finished\",\"yield_ms\":100}"}}]
-        """)!.AsArray();
-    AgentRunner.NormalizeToolCalls(submitted);
-    foreach (var call in submitted)
-    {
-        var arguments = call!["function"]!["arguments"]!.GetValue<string>();
-        var outcome = await registry.ExecuteAsync("exec_command", arguments, _ => Task.FromResult(true), default);
-        Check(!arguments.Contains("yield_ms") && CommandLog.ResultOf(outcome.Output) == "код 0" &&
-            outcome.Output.Contains(call["id"]!.GetValue<string>() + "-finished") && registry.PendingCommandOutput == null,
-            "model commands return final output before the next command can start");
-    }
     Put(Path.Combine(work, "Wait.proj"), """
         <Project DefaultTargets="Build">
           <Target Name="Build">
@@ -422,95 +255,38 @@ static async Task CodexWorkflowAsync(string root)
     Check((await sandbox.ExecuteAsync("exec_command", """{"command":"rg --files"}""", null, default)).IsError, "sandbox forbids execution and its fallback");
 }
 
-static void RequestComponents()
+static async Task VerificationResultsAsync(string root)
 {
-    var meter = new RequestInputMeter();
-    JsonArray tools = new(new JsonObject { ["function"] = "test" });
-    JsonNode[] messages =
-    [
-        new JsonObject { ["role"] = "system", ["content"] = "system instructions" },
-        new JsonObject { ["role"] = "user", ["content"] = "request and project data" },
-        new JsonObject { ["role"] = "tool", ["content"] = "saved output", ["tool_call_id"] = "call" },
-    ];
-    var first = meter.Measure(AgentProvider.ChatGpt, "fake", messages, tools, 4, 0);
-    var next = meter.Measure(AgentProvider.ChatGpt, "fake", [.. messages, new JsonObject { ["role"] = "user", ["content"] = "later" }], tools, 4, 0);
-    Check(first.Total == HistoryCompressor.EstimateAll(messages) + HistoryCompressor.Estimate(tools) && next.Project == 4 &&
-        next.StablePrefix == first.Total && next.RepeatedResults == first.Results && next.RepeatedInPrefix == first.Results &&
-        next.SchemaVersion == first.SchemaVersion && next.PrefixChange == null && next.History > first.History,
-        "component estimates reconcile and matching prefixes exclude new messages");
-    JsonArray expanded = [tools[0]?.DeepClone(), new JsonObject { ["function"] = "extra" }];
-    var changed = meter.Measure(AgentProvider.ChatGpt, "fake", messages, expanded, 4, 0);
-    Check(changed.StablePrefix == 0 && changed.RepeatedResults == first.Results && changed.RepeatedInPrefix == 0 &&
-        changed.SchemaVersion != first.SchemaVersion && changed.PrefixChange == "tools_changed", "schema change explains why the prefix was lost");
-    Check(LocalActionRouter.Match("""read files "one.cs" and "two.cs" """) == "read_many one.cs\ntwo.cs" &&
-        LocalActionRouter.Match("""read files "one.cs" and "two.cs" and explain them""") == null,
-        "only explicit batches bypass the model");
-}
-
-static async Task ToolExpansionAsync(string root)
-{
-    var work = Path.Combine(root, "tool-expansion");
-    Directory.CreateDirectory(work);
-    using var provider = new ExpansionProvider();
-    var agent = new AgentRunner(new ToolRegistry(new ToolContext { AppFolder = work, WorkingDirectory = work }),
-        new ChatStore(Path.Combine(work, "chats"), work)) { Api = provider, AutoChatTitles = false };
-    await agent.RunAsync("Edit the methods in Code.cs and Caller.cs. No tests.", [], "fake", default);
-    Check(provider.Definitions.Count == 3, "tool expansion uses one round and keeps subsequent schema stable");
-    var initial = provider.Definitions[0];
-    var expanded = provider.Definitions[1];
-    Check(initial.Any(item => item?["function"]?["name"]?.ToString() == "update_plan"),
-        "work tasks expose the plan tool before any tool expansion");
-    Check(initial.Any(item => item?["function"]?["name"]?.ToString() == "apply_patch") &&
-        !initial.Any(item => item?["function"]?["name"]?.ToString() == "get_system_info") &&
-        expanded.Count == initial.Count + 1 && expanded[^1]?["function"]?["name"]?.ToString() == "get_system_info" &&
-        expanded.Take(initial.Count).Zip(initial).All(pair => JsonNode.DeepEquals(pair.First, pair.Second)) &&
-        ReferenceEquals(expanded, provider.Definitions[2]), "opening one tool appends only that tool and leaves prior definitions unchanged");
-    int projections = 0;
-    var wire = new ToolSchemaWire(schema => { projections++; return schema; });
-    var cached = wire.Get(expanded);
-    Check(ReferenceEquals(cached, wire.Get(expanded)) && projections == 1 &&
-        JsonNode.DeepEquals(JsonNode.Parse(ToolSchemaWire.Serialize(new JsonObject { ["tools"] = null }, cached))?["tools"], expanded),
-        "wire schema is encoded once and retains definition order");
-}
-
-static async Task RepeatedInspectionAsync(string root)
-{
-    var selection = ToolDefinitionSelection.Initial("Измени шрифт в App.xaml");
-    Check(selection("local_batch") && selection(PatchTool.Name) && !selection("exec_command") &&
-        ToolDefinitionSelection.Initial("Измени шрифт и выполни сборку")("exec_command"),
-        "a style change starts with targeted reads and a patch, while an explicit build gets shell access");
-    Check(ShellTools.GitInspectionOf(new(new() { ["command"] = "git status --short; git add -- App.xaml" })) == null,
-        "a Git inspection followed by a write never enters the read cache");
-    const string diagnostics = "wsl.exe -l -v; curl.exe -sS -I --max-time 5 http://127.0.0.1:5173/; Get-CimInstance Win32_Process -Filter \"Name='wsl.exe'\" | Select-Object ProcessId,CommandLine";
-    var probe = ShellTools.DiagnosticProbe(new(new() { ["command"] = "Write-Output '--- WSL ---'; " + diagnostics }),
-        "Код выхода: 0\n--- WSL ---\nUbuntu Running\nHTTP/1.1 200 OK\nDate: Fri, 27 Nov 2026 20:25:23 GMT\nPID 1200");
-    var repeatedProbe = ShellTools.DiagnosticProbe(new(new() { ["command"] = "Write-Output 'Status'; " + diagnostics }),
-        "Код выхода: 0\nStatus\nUbuntu Running\nHTTP/1.1 200 OK\nDate: Fri, 27 Nov 2026 20:25:38 GMT\nPID 1200");
-    Check(probe != null && probe == repeatedProbe &&
-        ShellTools.DiagnosticProbe(new(new() { ["command"] = diagnostics }), "Код выхода: 0\nUbuntu Running\nHTTP/1.1 200 OK\nPID 1250") != probe &&
-        ShellTools.DiagnosticProbe(new(new() { ["command"] = diagnostics + "; docker compose up -d" }), "Код выхода: 0") == null,
-        "repetition ignores diagnostic labels and HTTP dates while keeping state changes and write commands distinct");
-    var work = Path.Combine(root, "repeat-inspection");
-    var data = Path.Combine(root, "repeat-inspection-data");
-    Put(Path.Combine(work, "App.xaml"), "FontFamily=Before\n");
+    const string tests = "dotnet run --project Tests/SharpAgent.Tests.csproj";
+    const string build = "dotnet build Verify.proj --no-restore";
+    const string diff = "git diff --check";
+    Check(ProjectVerification.Tests(tests) && ProjectVerification.Tests("dotnet run --no-build --project \"C:\\Work Space\\Tests\\SharpAgent.Tests.csproj\"") &&
+        !ProjectVerification.Tests("dotnet run --project SharpAgent.csproj -- --project Tests/SharpAgent.Tests.csproj") &&
+        ProjectVerification.TestsExecuted(ProjectVerification.SharpAgentTestsPassed) && !ProjectVerification.TestsExecuted("Passed 1/2"),
+        "the executable test suite is recognized from its project and successful output");
+    var recipeRoot = Path.Combine(root, "recipe-release");
+    Directory.CreateDirectory(Path.Combine(recipeRoot, "Tests"));
+    Put(Path.Combine(recipeRoot, "SharpAgent.csproj"), "<Project />");
+    Put(Path.Combine(recipeRoot, "Tests", "SharpAgent.Tests.csproj"), "<Project />");
+    var detected = ProjectVerification.Detect(new ToolContext { WorkingDirectory = recipeRoot, AppFolder = recipeRoot });
+    Check(detected?.Commands.All(command => command.Contains("Release", StringComparison.OrdinalIgnoreCase)) == true &&
+        detected.Commands.All(command => !command.Contains("bin\\Debug", StringComparison.OrdinalIgnoreCase)),
+        "automatic .NET verification uses the isolated Release configuration");
+    Check(ShellTools.VerificationSequence(diff + "; " + build).SequenceEqual([diff, build]) &&
+        ShellTools.VerificationSequence("Set-Location child; " + build).Length == 0 &&
+        ShellTools.VerificationSequence("dotnet build 'a;b.proj'; " + diff).Length == 0,
+        "only simple verification chains may run as individually recorded steps");
+    var work = Path.Combine(root, "verification-results");
+    Put(Path.Combine(work, "Verify.proj"), "<Project><Target Name=\"Build\" /></Project>");
     if (LocalDeveloperTools.GitExecutable(work) == null) return;
-    var context = new ToolContext { WorkingDirectory = work, AppFolder = data, LogsFolder = Path.Combine(data, "logs") };
-    var registry = new ToolRegistry(context);
-    var init = await registry.ExecuteAsync("exec_command", """{"command":"git init --quiet; git add -- App.xaml"}""", null, default);
-    Check(!init.IsError && !init.IsWarning && Directory.Exists(Path.Combine(work, ".git")), "a local Git fixture is initialized");
-    using var watcher = context.ProjectWatcher;
-    watcher.Watch(context);
-    using var provider = new InspectionProvider();
-    var agent = new AgentRunner(registry, new ChatStore(Path.Combine(data, "chats"), context.LogsFolder!))
-        { Api = provider, AutoChatTitles = false };
-    var checks = new List<string>();
-    agent.ToolCallFinished += result =>
-    {
-        if (result.Name == "exec_command") checks.Add(result.Output);
-    };
-    await agent.RunAsync("Измени шрифт в App.xaml и проверь изменения Git. Без сборки и тестов.", [], "fake", default);
-    Check(provider.Calls == 5 && checks.Count == 2 && !checks[0].Contains("+FontFamily=After") && checks[1].Contains("+FontFamily=After"),
-        $"identical Git inspections run once until the file is changed, got {provider.Calls} requests, {checks.Count} checks:\n{string.Join("\n\n", checks)}");
+    var registry = new ToolRegistry(new ToolContext { WorkingDirectory = work, AppFolder = work });
+    Put(Path.Combine(work, "sample.txt"), "before\n");
+    await registry.ExecuteAsync("exec_command", """{"command":"git init --quiet; git add -- sample.txt"}""", null, default);
+    Put(Path.Combine(work, "sample.txt"), "after  \n");
+    var result = await registry.ExecuteAsync("exec_command", new JsonObject { ["command"] = diff + "; " + build }.ToJsonString(), null, default);
+    Check(result.IsWarning && result.CommandResults is { Count: 2 } steps &&
+        CommandLog.ResultOf(steps[0]!["output"]!.ToString()) == "код 2" && CommandLog.ResultOf(steps[1]!["output"]!.ToString()) == "код 0",
+        "a successful build and a failed diff in the same shell call have separate outcomes: " + result.Output);
 }
 
 static async Task SavedOutputsAsync(string root)
@@ -535,9 +311,9 @@ static async Task SavedOutputsAsync(string root)
     var allowed = new ToolRegistry(new ToolContext { WorkingDirectory = work, AppFolder = context.AppFolder, SandboxRoot = root });
     Check((await allowed.ExecuteAsync(ToolOutputStore.Name, page, null, default)).IsError, "sandbox cannot read results created outside it");
     var batch = await tools.ExecuteAsync("local_batch", """
-        {"operations":[{"name":"search_files","arguments":{"pattern":"sample.txt"}},{"name":"diagnostics"}]}
+        {"operations":[{"name":"search_files","arguments":{"pattern":"sample.txt"}},{"name":"read","arguments":{"path":"sample.txt"}}]}
         """, null, default);
-    Check(!batch.IsError && batch.Output.Contains("sample.txt") && batch.Output.Contains("diagnostics"), "mixed local operations return ordered independent results");
+    Check(!batch.IsError && batch.Output.Contains("sample.txt") && batch.Output.Contains("read"), "mixed local operations return ordered independent results");
     var missing = await tools.ExecuteAsync("local_batch", LocalBatch("read", """{"path":"missing.txt"}"""), null, default);
     Check(missing.IsError && !missing.IsWarning && ToolRegistry.IsErrorOutput(missing.Output) && missing.Output.Contains("missing.txt"),
         "a failed batch reports failure and keeps the missing-file error");
@@ -566,78 +342,6 @@ static async Task SavedOutputsAsync(string root)
     Check(log != null && !logged.Output.Contains("midpoint-800"), "command preview omits ordinary middle lines");
     var logPage = await tools.ExecuteAsync("read_log", new JsonObject { ["log_id"] = log, ["offset"] = 800, ["limit"] = 1 }.ToJsonString(), null, default);
     Check(!logPage.IsError && logPage.Output.Contains("midpoint-800"), "read_log can retrieve a line formerly lost by capture limits");
-}
-
-static async Task BackgroundCompactionAsync(string root)
-{
-    var work = Path.Combine(root, "background-summary");
-    Directory.CreateDirectory(work);
-    var context = new ToolContext { WorkingDirectory = work, AppFolder = Path.Combine(root, "background-data") };
-    var store = new ChatStore(Path.Combine(work, "chats"), work);
-    var history = new ChatHistory();
-    for (int i = 0; i < 120; i++)
-    {
-        history.Add(new JsonObject { ["role"] = "user", ["content"] = $"requirement-{i}: retain exact wording" });
-        history.Add(new JsonObject { ["role"] = "assistant", ["content"] = $"Decision {i}: " + new string((char)('a' + i % 20), 760) });
-    }
-    var path = store.NewPath();
-    await history.SaveAsync(path, "fake", null, true);
-    var failurePath = store.NewPath();
-    var failureFixture = new ChatHistory();
-    foreach (var message in history) failureFixture.Add(message.DeepClone());
-    await failureFixture.SaveAsync(failurePath, "fake", null, true);
-    using var shortRun = new CompactionProvider(1);
-    var shortAgent = new AgentRunner(new ToolRegistry(context), store) { Api = shortRun, AutoChatTitles = false };
-    await shortAgent.OpenAsync(failurePath);
-    await shortAgent.RunAsync("Keep the current request verbatim.", [], "fake", default);
-    Check(shortRun.Summaries == 0, "brief task with room never starts a speculative summary");
-    using var provider = new CompactionProvider();
-    var agent = new AgentRunner(new ToolRegistry(context), store) { Api = provider, AutoChatTitles = false };
-    await agent.OpenAsync(path);
-    await agent.RunAsync("Keep the current request verbatim.", [], "fake", default);
-    var persisted = store.Load(path).Messages;
-    int boundary = persisted.LastIndex(ChatJournal.Flags.Summary);
-    Check(provider.Overlapped && provider.Summaries == 1 && boundary > 0 && persisted[240]["content"]?.ToString() == "Keep the current request verbatim." &&
-        persisted[boundary]["meta"]?["summary_requirements"]?.ToString().Contains("requirement-0: retain exact wording") == true,
-        "background summary overlaps the response and retains verbatim requirements");
-    using var failed = new CompactionProvider(6, "length");
-    var retry = new AgentRunner(new ToolRegistry(context), store) { Api = failed, AutoChatTitles = false };
-    await retry.OpenAsync(failurePath);
-    await retry.RunAsync("Keep the current request verbatim.", [], "fake", default);
-    Check(failed.Summaries == 1 && !retry.CanContinue, "a rejected summary is not regenerated after each small step");
-    using var slow = new CompactionProvider(3, holdSummary: true);
-    var finishing = new AgentRunner(new ToolRegistry(context), store) { Api = slow, AutoChatTitles = false };
-    await finishing.OpenAsync(failurePath);
-    await finishing.RunAsync("Keep the current request verbatim.", [], "fake", default);
-    var cancelled = AgentProgressManager.Last(context, failurePath)?.Operations.SingleOrDefault(step => step.Name == "compaction");
-    Check(cancelled is { State: "cancelled", Error: "turn_ended", Usage: null },
-        "a background summary cancelled at completion records its cause and missing usage");
-
-    const string active = "Keep active-sentinel verbatim and finish the current work.";
-    var unfinished = new ChatHistory();
-    unfinished.Add(new JsonObject { ["role"] = "user", ["content"] = "Previous exact constraint" });
-    unfinished.Add(new JsonObject { ["role"] = "assistant", ["content"] = "Understood." });
-    unfinished.Add(new JsonObject { ["role"] = "user", ["content"] = active });
-    for (int i = 0; i < 24; i++)
-        unfinished.Add(new JsonObject { ["role"] = "assistant", ["content"] = $"Decision {i}: " + new string('x', 2_100) });
-    unfinished.Add(new JsonObject { ["role"] = "assistant", ["content"] = "" });
-    path = store.NewPath();
-    await unfinished.SaveAsync(path, "fake", null, true);
-    using var forced = new CompactionProvider(0);
-    var resumed = new AgentRunner(new ToolRegistry(context), store)
-        { Api = forced, AutoChatTitles = false, ModelContextTokens = _ => 19_000 };
-    await resumed.OpenAsync(path);
-    await resumed.ContinueAsync("fake", default);
-    var messages = forced.Messages!;
-    Check(forced.Summaries == 1 && !forced.Overlapped &&
-        messages.Count(message => StrContent(message) == active) == 1 &&
-        messages.Any(message => StrContent(message)?.Contains("Previous exact constraint") == true),
-        "hard overflow requires one summary with the original active message and earlier constraints");
-    await resumed.OpenAsync(path);
-    await resumed.RunAsync("Continue the project review.", [], "fake", default);
-    Check(forced.Messages!.Count(message => StrContent(message) == active) == 1, "previously pinned request survives reopening and a new turn");
-
-    static string? StrContent(JsonNode message) => message["content"]?.ToString();
 }
 
 static async Task ConcurrentTaskAccessAsync(string root)
@@ -674,103 +378,6 @@ static async Task ConcurrentTaskAccessAsync(string root)
     try { await access.AcquireExclusiveAsync(stop.Token); }
     finally { exclusive.SetResult(); }
     Check(await extra, "an extra task can read concurrently but cannot write while the primary task has exclusive access");
-}
-
-static async Task ProtectedContextAsync(string root)
-{
-    var work = Path.Combine(root, "protected-context");
-    Directory.CreateDirectory(work);
-    var context = new ToolContext { WorkingDirectory = work, AppFolder = work, LogsFolder = Path.Combine(work, "logs") };
-    var registry = new ToolRegistry(context);
-    var store = new ChatStore(Path.Combine(work, "chats"), context.LogsFolder);
-    var history = new ChatHistory();
-    const string current = "Review the project and keep this request exactly.";
-    string[] outputs = [.. Enumerable.Range(0, 5).Select(i => CommandLog.Summarize("Код выхода: 1",
-        string.Join("\n", Enumerable.Range(1, 34).Select(row => row == 17 ? $"error unique-{i}" : new string((char)('a' + i), 150))), context.LogsFolder))];
-    for (int i = 0; i < outputs.Length; i++)
-    {
-        history.Add(new JsonObject
-        {
-            ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject
-            {
-                ["id"] = $"call-{i}", ["type"] = "function",
-                ["function"] = new JsonObject { ["name"] = "exec_command", ["arguments"] = "{}" },
-            }),
-        });
-        history.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = $"call-{i}", ["content"] = outputs[i] });
-    }
-    var path = store.NewPath();
-    await history.SaveAsync(path, "fake", null, true);
-    foreach (int window in new[] { 128_000, 16_000 })
-    {
-        using var provider = new CompactionProvider(0);
-        var agent = new AgentRunner(registry, store) { Api = provider, AutoChatTitles = false, ModelContextTokens = _ => window };
-        await agent.OpenAsync(path);
-        await agent.RunAsync(current, [], "fake", default);
-        var sent = provider.Messages!;
-        Check(provider.Summaries == 0 && sent.Any(node => node["content"]?.ToString() == current), "local previews avoid summary and keep the active request");
-        var results = sent.Where(node => AgentRunner.Role(node) == "tool").ToArray();
-        Check(results.Length == outputs.Length && results.All(result => sent.Any(node =>
-            (node["tool_calls"] as JsonArray)?.Any(call => call?["id"]?.ToString() == result["tool_call_id"]?.ToString()) == true)),
-            "projected tool results remain paired");
-        var older = results.First()["content"]!.ToString();
-        Check(older.Contains("Код выхода: 1") && older.Contains("error unique-0") && older.Contains("read_log") &&
-            CommandLog.IdOf(older) == CommandLog.IdOf(outputs[0]), "an old command keeps exit code, an error and its journal");
-        Check(window == 128_000 ? results[^1]["content"]?.ToString() == outputs[^1] &&
-            results.Skip(1).SkipLast(1).Any(node => node["content"]!.ToString().Contains("Output preview")) :
-            results.Skip(1).Any(node => node["content"]!.ToString().Contains("Output preview")),
-            "newest output stays whole while repeated large results use recoverable previews");
-    }
-    var log = await registry.ExecuteAsync("read_log", new JsonObject
-        { ["log_id"] = CommandLog.IdOf(outputs[0]), ["offset"] = 17, ["limit"] = 1 }.ToJsonString(), null, default);
-    Check(!log.IsError && log.Output.Contains("error unique-0"), "original output remains accessible by range");
-    using var oversizedProvider = new CompactionProvider(0);
-    var oversized = new AgentRunner(registry, store)
-        { Api = oversizedProvider, IsTemporary = true, ModelContextTokens = _ => 20_000 };
-    var large = "Review the project as described.\n" + new string('x', 60_000) + "\nKeep this requirement.";
-    await oversized.RunAsync(large, [], "fake", default);
-    var preview = oversizedProvider.Messages!.Select(node => AgentRunner.ExtractText(node["content"]))
-        .OfType<string>().Single(text => text.Contains("Request preview."));
-    var saved = ToolOutputStore.ReferenceOf(preview)!;
-    var read = await registry.ExecuteAsync(ToolOutputStore.Name, new JsonObject
-    {
-        ["id"] = saved[ToolOutputStore.ReferencePrefix.Length..].Split(',')[0], ["offset"] = large.Length - 22,
-    }.ToJsonString(), null, default);
-    Check(preview.Contains("Keep this requirement.") && read.Output.EndsWith("Keep this requirement.") &&
-        oversized.History.Any(message => AgentRunner.ExtractText(message["content"]) == large),
-        "oversized active text is recoverable by range and never altered in chat history");
-}
-
-static async Task WatcherAsync(string root)
-{
-    var project = Path.Combine(root, "watch-project");
-    var data = Path.Combine(root, "watch-data");
-    var source = Path.Combine(project, "One.cs");
-    Put(Path.Combine(project, "Watch.csproj"), "<Project />");
-    Put(source, "class One { public void Before() {} }");
-    Put(Path.Combine(project, "Stable.cs"), "class Stable { public void Untouched() {} }");
-    var context = new ToolContext { AppFolder = data, WorkingDirectory = project };
-    using var watcher = context.ProjectWatcher;
-    watcher.Watch(context);
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-    var first = await watcher.SnapshotAsync(project, timeout.Token);
-    Check(first?.ContainsKey("One.cs") == true && first.ContainsKey("Stable.cs"), "initial background index");
-    Put(source, "class One { public void AfterChanged() {} }");
-    var modified = await WaitForAsync(index => index.GetValueOrDefault("One.cs")?.Syntax.Symbols.Any(s => s.Name == "AfterChanged") == true);
-    Check(ReferenceEquals(first!["Stable.cs"], modified["Stable.cs"]), "watcher updates changed entries only");
-    File.Move(source, Path.Combine(project, "Renamed.cs"));
-    var renamed = await WaitForAsync(index => !index.ContainsKey("One.cs") && index.ContainsKey("Renamed.cs"));
-    Check(ReferenceEquals(modified["Stable.cs"], renamed["Stable.cs"]), "watcher updates renames without full scan");
-
-    async Task<Dictionary<string, IndexedSource>> WaitForAsync(Func<Dictionary<string, IndexedSource>, bool> ready)
-    {
-        while (true)
-        {
-            var snapshot = await watcher.SnapshotAsync(project, timeout.Token);
-            if (snapshot != null && ready(snapshot)) return snapshot;
-            await Task.Delay(75, timeout.Token);
-        }
-    }
 }
 
 static async Task LocalWorkflowsAsync(string root)
@@ -834,71 +441,6 @@ static async Task LocalWorkflowsAsync(string root)
     var diagnostics = ProjectVerification.Parse("main.cs(10,5): error CS1002: ; expected\nmodule.go:12:4: undefined: value");
     Check(diagnostics.Length == 2 && diagnostics[0] is { Code: "CS1002", Line: 10 }, "structured diagnostics");
     Check(LocalTestTools.Cases("Check(int n, string? name)").Contains("-2147483648"), "boundary case generation");
-    Check(AdaptiveModelRouter.IsSimple("Переведи на английский: привет") && !AdaptiveModelRouter.IsSimple("Исправь проект"), "adaptive model eligibility");
-    Check(LocalLanguageModel.FromSettings("http://localhost:11434/v1", "test")?.Endpoint.Host == "127.0.0.1" &&
-        LocalLanguageModel.FromSettings("https://example.com/v1", "test") == null, "local model endpoint stays on loopback");
-    var store = new ChatStore(Path.Combine(data, "chats"), context.LogsFolder);
-    var agent = new AgentRunner(registry, store);
-    await agent.RunAsync("pwd", [], "none", default);
-    Check(AgentProgressManager.Last(context, agent.ChatPath) is { State: "completed", Operations.Length: > 0 }, "local timeline persisted");
-    using var memory = new LocalRecords<TaskCheckpoint>(context.DatabaseFolder, "memory", AgentKnowledge.Scope(context));
-    Check(agent.ChatPath != null && memory.Get(Path.GetFileName(agent.ChatPath))?.HistoryLength == agent.History.Count, "task checkpoint persisted");
-    var timeline = new AgentProgressManager();
-    timeline.Begin("model-step", "response", "AI", model: "fixture", estimated: 12, images: 1);
-    timeline.Retry("model-step");
-    timeline.ModelResult("model-step", "completed", new UsageInfo(5, 2, 1, 1));
-    timeline.Save(context, "timeline.json", AgentProvider.OpenAI, "completed");
-    Check(AgentProgressManager.Last(context, "timeline.json")?.Operations.Single() is
-        { Step: 1, Model: "fixture", EstimatedInput: 12, Images: 1, Retries: 1, Usage.PromptTokens: 5 }, "persisted model step usage and retry");
-    var support = Path.Combine(root, "diagnostic-no-project");
-    Directory.CreateDirectory(support);
-    using var research = new HttpClient(new WebResearchChecks.Sources());
-    var diagnosticContext = new ToolContext { WorkingDirectory = support, AppFolder = data, ResearchClient = research };
-    diagnosticContext.ReadBrowser = (_, _, _, _) =>
-    {
-        throw new InvalidOperationException("Diagnostics opened the browser.");
-    };
-    var diagnosticAgent = new AgentRunner(new ToolRegistry(diagnosticContext), store) { IsTemporary = true, RussianLanguage = true };
-    string? answer = null;
-    diagnosticAgent.AssistantText += (text, _, _) => answer = text;
-    await diagnosticAgent.RunAsync("диагностируй сборку CS1002", [], "none", default);
-    Check(answer?.Contains("Fixture documentation") == true, "diagnostic route works with built-in documentation and without a provider");
-}
-
-static async Task SemanticTestsAsync(string root)
-{
-    if (LocalDeveloperTools.ParserVersion.Length == 0) return;
-    var working = Path.Combine(root, "semantic");
-    var context = new ToolContext { WorkingDirectory = working, AppFolder = Path.Combine(root, "semantic-data") };
-    Put(Path.Combine(working, "Fixture.sln"), "");
-    Put(Path.Combine(working, "Core", "Core.csproj"), "<Project />");
-    var testsManifest = Path.Combine(working, "Tests", "Tests.csproj");
-    Put(testsManifest, """<Project><ItemGroup><ProjectReference Include="..\Core\Core.csproj" /></ItemGroup></Project>""");
-    Put(Path.Combine(working, "Core", "Subject.cs"), "namespace CoreLib; public static class Subject { public static int Checked() => 1; }");
-    Put(Path.Combine(working, "Tests", "Fixture.cs"), """
-        namespace TestLib;
-        class Fixture {
-            [Xunit.Fact] public void Validates() { CoreLib.Subject.Checked(); }
-            [Xunit.Fact] public void Unrelated() { Checked(); }
-            static void Checked() {}
-        }
-        """);
-    var index = await ProjectSourceIndex.UpdateAsync(context, working, context.CodeIndexFolder,
-        [@"Core\Subject.cs", @"Tests\Fixture.cs"], true, default);
-    var subject = index[@"Core\Subject.cs"].Syntax.Symbols.Single(symbol => symbol.Name == "Checked");
-    var tests = index[@"Tests\Fixture.cs"].Syntax.Symbols;
-    Check(subject.Id != null && tests.Single(symbol => symbol.Name == "Validates") is { Test: true, References: { } references } &&
-        references.Contains(subject.Id) && tests.Single(symbol => symbol.Name == "Unrelated").References?.Contains(subject.Id) == false,
-        "cross-project Roslyn call binds only to the actual tested symbol");
-    using var watcher = context.ProjectWatcher;
-    var report = await LocalProjectContext.CollectAsync(context, "Проверь CoreLib.Subject.Checked() в Subject.cs", [], default);
-    Check(report?.ReplaceLineEndings("\n").Contains("Связанные тесты:\nTests\\Fixture.cs:3 — Validates\n") == true,
-        "verified semantic test link shown in project context");
-    Put(testsManifest, "<Project />");
-    var rebound = await ProjectSourceIndex.UpdateAsync(context, working, context.CodeIndexFolder,
-        [@"Core\Subject.cs", @"Tests\Fixture.cs"], true, default);
-    Check(rebound[@"Tests\Fixture.cs"].Syntax.Symbols.Single(symbol => symbol.Name == "Validates").References?.Contains(subject.Id!) == false,
-        "removing a project reference invalidates an unchanged test file");
 }
 
 static async Task ContractAndCoverageAsync(string root)
@@ -951,69 +493,14 @@ static void WorkspaceMentions(string root)
 
 static void VoiceReplies()
 {
-    var connection = new VoiceEffort();
-    var capabilities = VoiceEffort.CatalogModes(new JsonObject
-    {
-        ["supported_reasoning_levels"] = new JsonArray(new JsonObject { ["effort"] = "none" }, "high"),
-    });
-    string? optional = VoiceEffort.Select(capabilities),
-        required = VoiceEffort.Select(["high", "low"]),
-        regular = "high";
-    Check(connection.Start("new-model-1", ref optional) != null && optional == "none" &&
-        connection.Start("new-model-2", ref required) != null && required == "low" &&
-        connection.Start("new-model-1", ref regular) == null && regular == "high",
-        "voice effort is chosen from capabilities without changing regular requests");
-    string? probe = VoiceEffort.Select(null);
-    var attempt = connection.Start("new-model-3", ref probe)!;
-    Check(probe == "none" && !attempt.Retry(new ApiException("Rate limit", System.Net.HttpStatusCode.TooManyRequests), ref probe),
-        "unknown models first try no reasoning and rate limits do not change the mode");
-    var rejected = new ApiException("reasoning_effort: supported values are 'medium' and 'high'.", code: "unsupported_value");
-    Check(attempt.Retry(rejected, ref probe) && probe == "medium", "the rejection can advertise a minimum different from low");
-    attempt.Accept(probe);
-    probe = VoiceEffort.Select(null);
-    Check(connection.Start("new-model-3", ref probe) != null && probe == "medium", "the accepted voice effort is reused for the same connection and model");
-    probe = VoiceEffort.Select(null);
-    var newAttempt = new VoiceEffort().Start("new-model-3", ref probe)!;
-    Check(probe == "none", "a different connection does not inherit a learned voice effort");
-    Check(newAttempt.Retry(new ApiException("Unsupported parameter", code: "unsupported_parameter") { Parameter = "reasoning.effort" }, ref probe) &&
-        probe == null, "a model without the reasoning parameter retries with the provider default");
-    var upstream = ApiException.FromResponse(System.Net.HttpStatusCode.OK, """{"error":{"code":"upstream_error","retryable":false}}""", null);
-    Check(SharpAgent.MainWindow.CanRetryTalk(upstream) &&
-        !SharpAgent.MainWindow.CanRetryTalk(new ApiException("Invalid key", System.Net.HttpStatusCode.Unauthorized)),
-        "a temporary provider error inside HTTP 200 can retry without treating invalid credentials as transient");
-    var talk = new SharpAgent.MainWindow.TalkSpeech();
-    const string first = "Привет. Я могу подробно рассказать про устройство проекта.", tail = "Начнём с главного модуля.";
-    talk.Push("SA", false);
-    talk.Push("Y\nПривет. ", false);
-    Check(!talk.Lines.Reader.TryPeek(out _), "the stream holds an isolated greeting");
-    talk.Push("Я могу подробно рассказать про устройство проекта. Начнём с главного мо", false);
-    Check(talk.Lines.Reader.TryRead(out var early) && early == first && !talk.Lines.Reader.TryPeek(out _),
-        "speech begins before completion after buffering whole words");
-    talk.Push(null, false);
-    talk.Push($"SAY\n{first} {tail}", false);
-    talk.Finish(first + " " + tail, ReplyLanguage.Russian);
-    Check(talk.Lines.Reader.TryRead(out var last) && last == tail && !talk.Lines.Reader.TryPeek(out _),
-        "a retried stream plays its final words once and skips the already queued prefix");
-    var shortReply = new SharpAgent.MainWindow.TalkSpeech();
-    shortReply.Push("SAY\nГотово.", false);
-    shortReply.Finish("Готово.", ReplyLanguage.Russian);
-    Check(shortReply.Lines.Reader.TryRead(out var shortText) && shortText == "Готово.", "a short answer plays as soon as it completes");
     const string scripts = "Вот краткий итог.\n```powershell\nWrite-Host 'one'\nSet-Content second.txt 'two'\n```\nОстальное в чате.\n@fixture\nPORT=8000\n~~~text\nНезакрытый блок";
     Check(TalkWords.SpokenReply(scripts) == "Вот краткий итог. Остальное в чате.",
         "voice skips script lines and closed or unclosed code blocks");
-    var code = new SharpAgent.MainWindow.TalkSpeech();
-    code.Push("SAY\nВот краткий итог.\n``", false);
-    code.Push("`text\nthese words are inside a code block and should never reach speech. ", false);
-    Check(!code.Lines.Reader.TryPeek(out _), "an open code fence stays silent even when the stream contains enough words");
 }
 
 
-static async Task VoiceScriptsAsync()
+static void VoiceLanguage()
 {
-    Check(TalkWords.IsTaskStop("Останови задачу текущую!") && TalkWords.IsTaskStop("Пожалуйста, заверши текущую задачу") &&
-        TalkWords.IsTaskStop("Заверши или останови задачу текущую") && TalkWords.IsTaskStop("Could you cancel the current task?") &&
-        !TalkWords.IsTaskStop("Как остановить текущую задачу?") && !TalkWords.IsTaskStop("Заверши сборку") && !TalkWords.IsTaskStop("Секунду"),
-        "voice cancellation recognizes direct task controls without intercepting questions or unrelated requests");
     var settings = new UiState { MixedVoiceInput = true };
     Check(settings.VoiceInputMode == VoiceRecognitionMode.Auto && VoicePackage.RecognizerFolder(settings.VoiceInputMode) == VoicePackage.GigaAmMultilingual,
         "the former mixed mode uses multilingual GigaAM in Auto");
@@ -1021,15 +508,6 @@ static async Task VoiceScriptsAsync()
     Check(!settings.MixedVoiceInput && settings.VoiceInputMode == VoiceRecognitionMode.English, "an explicit recognition language overrides Auto");
     Check(TalkWords.RussianPlaybackText("Проверю Git, API и PostgreSQL.") == "Проверю гит, эй пи ай и Постгрес.",
         "Russian speech keeps foreign names and acronyms in the same voice");
-    var command = new SharpAgent.MainWindow.TalkCommand("dotnet build", CommandLog.ResultOf("Код выхода: 0\nГотово"), null, false, false);
-    Check(command.Fact == "dotnet build | succeeded" && command.Reply(ReplyLanguage.Russian) == "Команда успешно выполнилась." &&
-        command.Reply(ReplyLanguage.English) == "The command ran successfully.", "voice reports a successful command in plain language");
-    var warning = command with { IsWarning = true };
-    Check(warning.Fact == "dotnet build | warning" && warning.Reply(ReplyLanguage.Russian).Contains("с предупреждением"),
-        "a zero exit code still preserves command warnings");
-    Check(TalkWords.IsRecheck("смотри, проверь еще раз задачу") && TalkWords.IsRecheck("проверь эту задачу ещё раз") &&
-        TalkWords.IsRecheck("please recheck the task") && !TalkWords.IsRecheck("Ну что по задаче?") &&
-        !TalkWords.IsRecheck("Объясни, как перепроверить задачу"), "only direct recheck requests interrupt the current task");
     var conversation = new LanguageDetector.Conversation(ReplyLanguage.English);
     Check(conversation.Resolve("Привет!") == ReplyLanguage.Russian &&
         conversation.Resolve("OK, okay") == ReplyLanguage.Russian &&
@@ -1053,132 +531,14 @@ static async Task VoiceScriptsAsync()
         "a clear Russian request with English product names immediately restores Russian");
     Check(LanguageDetector.SpeechLanguageFor("Переведи привет на английский", ReplyLanguage.Russian) == null,
         "an explicit translation may contain text in the other language");
-    var response = new SharpAgent.MainWindow.TalkSpeech(ReplyLanguage.Russian);
-    int languageAttempts = 0;
-    var corrected = await response.ReceiveAsync(correct =>
-    {
-        Check(correct == (++languageAttempts == 2), "a correction is attempted exactly once");
-        var payload = correct ? "SAY\nДа, у Bitrix есть API." : "SAY\nYes. Bitrix has a REST API.";
 
-        if (!correct) Check(!response.Lines.Reader.TryPeek(out _), "foreign streamed output is held before playback");
-        return Task.FromResult(new ChatResult(new JsonObject { ["content"] = payload }, "stop", null, null));
-    });
-    Check(languageAttempts == 2 && corrected is { Kind: "SAY", Text: "Да, у Bitrix есть API." } && !response.Lines.Reader.TryPeek(out _),
-        "a model reply in the wrong language is retried before either reply can be spoken");
-    var handoff = new SharpAgent.MainWindow.TalkSpeech(ReplyLanguage.Russian);
-    const string connect = "Подключись к VPS и передай бандл.", details = "IP 192.0.2.10\nПорт 2222\nПароль Example#123";
-    const string followUp = "Используй чат для подключения с этими данными.";
-    string[] earlier = ["Привет", connect, details];
-    var routed = await handoff.ReceiveAsync(correct =>
-    {
-        Check(!correct, "chat routing needs no spoken language correction");
-        const string payload = "CHAT\n3, 2, 3";
-
-        return Task.FromResult(new ChatResult(new JsonObject { ["content"] = payload }, "stop", null, null));
-    });
-    Check(routed is { Kind: "CHAT" } route && !handoff.Lines.Reader.TryPeek(out _) &&
-        SharpAgent.MainWindow.TalkTaskText(followUp, earlier, route.Text, ReplyLanguage.Russian) is { } taskText &&
-        taskText.EndsWith($"{connect}\n\n{details}\n\nПоследняя реплика:\n{followUp}", StringComparison.Ordinal) && !taskText.Contains(earlier[0]),
-        "chat receives the original task and exact referenced details in order without reading them aloud");
-    Check(SharpAgent.MainWindow.TalkTaskText(connect, earlier, "", ReplyLanguage.Russian) == connect &&
-        SharpAgent.MainWindow.TalkTaskText(followUp, earlier, "2, 4", ReplyLanguage.Russian) == null,
-        "standalone tasks stay verbatim and invalid references never submit partial context");
-    var script = new VoiceScript();
-    var greeting = script.Reply("Ну, ПРИВЕТ !", ReplyLanguage.Russian);
-    Check(greeting != null && script.Reply("Привет-привет!", ReplyLanguage.Russian) is { } next && next != greeting &&
-        script.Reply("Здравствуйте!", ReplyLanguage.Russian) != null,
-        "greetings match full phrases and never repeat consecutively");
-    Check(script.Reply("Алё, алё, ты как?", ReplyLanguage.Russian) != null &&
-        script.Reply("Hey, how’s it going?", ReplyLanguage.English) != null &&
-        script.Reply("Can you hear me?", ReplyLanguage.English) != null &&
-        script.Reply("Спасибо за помощь.", ReplyLanguage.Russian) != null,
-        "local scripts match greetings, small talk, microphone checks and thanks in both languages");
-    Check(script.Reply("Привет, исправь ошибку в проекте", ReplyLanguage.Russian) == null &&
-        script.Reply("Hello! What's the build status?", ReplyLanguage.English) == null &&
-        script.Reply("Привет. Какая погода?", ReplyLanguage.Russian) == null,
-        "a greeting at the start does not intercept tasks, status requests or factual questions");
-    Check(script.Reply("Э-э, не знаю…", ReplyLanguage.Russian) is { Repeat: false } &&
-        script.Reply("Что ты умеешь?", ReplyLanguage.Russian) is { Repeat: false } &&
-        script.Reply("Я сегодня устала.", ReplyLanguage.Russian) is { Repeat: false } &&
-        script.Reply("Give me a moment to think.", ReplyLanguage.English) is { Repeat: false } &&
-        script.Reply("Do you speak Russian?", ReplyLanguage.English) is { Repeat: false } &&
-        script.Reply("Sorry, I misspoke.", ReplyLanguage.English) is { Repeat: false },
-        "expanded conversational scripts recognize both languages");
-    Check(script.Reply("Повтори, пожалуйста, последний ответ.", ReplyLanguage.Russian) is { Repeat: true } &&
-        script.Reply("Could you repeat what you just said, please?", ReplyLanguage.English) is { Repeat: true } &&
-        script.Reply("Повтори последнюю команду.", ReplyLanguage.Russian) == null &&
-        script.Reply("Can you repeat the test with verbose output?", ReplyLanguage.English) == null,
-        "repeat requests replay speech while task commands stay on the model route");
-    Check(script.Reply("Ну что там по задаче?", ReplyLanguage.Russian) is { Question: VoiceQuestion.Task } &&
-        script.Reply("Сколько всего этапов в плане?", ReplyLanguage.Russian) is { Question: VoiceQuestion.Plan } &&
-        script.Reply("Какая сейчас команда выполнилась?", ReplyLanguage.Russian) is { Question: VoiceQuestion.LastCommand } &&
-        script.Reply("Which command is running?", ReplyLanguage.English) is { Question: VoiceQuestion.RunningCommand } &&
-        script.Reply("Как поменять голос?", ReplyLanguage.Russian) is { Question: VoiceQuestion.None } &&
-        script.Reply("Расскажи шутку.", ReplyLanguage.Russian) is { Question: VoiceQuestion.None } &&
-        script.Reply("Сколько шагов в плане и проверь Docker", ReplyLanguage.Russian) == null,
-        "voice scripts answer plain status and conversation requests locally without intercepting compound tasks");
-    foreach (var language in Enum.GetValues<ReplyLanguage>())
-        foreach (var cue in Enum.GetValues<VoiceCue>())
-        {
-            var variants = Enumerable.Range(0, 12).Select(_ => script.Line(cue, language)).ToArray();
-            Check(variants.Distinct().Count() == variants.Length, "voice cues use fresh variants before repeating");
-        }
-    var waiting = new SharpAgent.MainWindow.TalkSpeech();
-
-    await waiting.AnnounceWaitingAsync(TimeSpan.Zero, () => "waiting", default);
-    Check(waiting.Lines.Reader.TryRead(out var filler) && filler == "waiting", "the waiting phrase is queued during silence");
-    waiting.Finish("Готово.", ReplyLanguage.Russian);
-    await waiting.AnnounceWaitingAsync(TimeSpan.Zero, () => "late filler", default);
-    Check(waiting.Lines.Reader.TryRead(out var answer) && answer == "Готово." && !waiting.Lines.Reader.TryRead(out _),
-        "a waiting cue is played at most once");
-    var retry = new SharpAgent.MainWindow.TalkSpeech();
-    int attempts = 0;
-    await ApiException.RetryAsync((_, _, _, _) => ++attempts == 1
-        ? Task.FromException<ChatResult>(new ApiException("Temporary failure", System.Net.HttpStatusCode.OK, code: "upstream_error"))
-        : Task.FromResult(new ChatResult(new(), "stop", null, null)), _ => false, (_, _) => { }, _ => { },
-        (_, _) => retry.AnnounceOnce(() => "retrying"), default, voice: true);
-    await retry.AnnounceWaitingAsync(TimeSpan.Zero, () => "late filler", default);
-    Check(attempts == 2 && retry.Lines.Reader.TryRead(out var notice) && notice == "retrying" && !retry.Lines.Reader.TryRead(out _),
-        "a transient upstream failure starts one retry and schedules the retry notice instead of a waiting phrase");
 }
 
-static async Task ReplyLanguagesAsync(string root)
+static void ReplyLanguages()
 {
     Check(LanguageDetector.Detect("Исправь LoginController и обнови API") == ReplyLanguage.Russian &&
         LanguageDetector.Detect("Review `русский пример` and update the tests") == ReplyLanguage.English &&
         LanguageDetector.Detect("https://example.org/пример") == null, "language detection uses prose rather than code and links");
-    var folder = Path.Combine(root, "reply-languages");
-    Directory.CreateDirectory(folder);
-    using var provider = new TitleProvider(Task.FromResult(new ChatResult(new JsonObject(), "stop", null, null)));
-    var agent = new AgentRunner(new ToolRegistry(new ToolContext { WorkingDirectory = folder }), new ChatStore(folder, folder))
-        { Api = provider, AutoChatTitles = false, RussianLanguage = true };
-    await agent.RunAsync("Hello, please review the project.", [], "fake", default);
-    Check(provider.ReplyPrompt?.Contains("Otherwise reply in English.") == true, "typed English overrides the Russian app language");
-    await agent.RunAsync("…", [], "fake", default, useSelectedModel: true, replyLanguage: ReplyLanguage.Russian, fromVoice: true);
-    Check(provider.ReplyPrompt?.Contains("Otherwise reply in Russian.") == true, "the language of a voice task is passed to the agent");
-    await agent.RunAsync("!", [], "fake", default);
-    Check(provider.ReplyPrompt?.Contains("Otherwise reply in Russian.") == true, "ambiguous follow-ups inherit the previous turn's language");
-    Check(agent.History.Where(message => AgentRunner.Role(message) == "user").Select(AgentRunner.FromVoice).SequenceEqual([false, true, false]),
-        "only voice-mode requests carry the persisted voice label");
-}
-
-static async Task NextActionsAsync(string root)
-{
-    const string answer = "Отчёт готов.\n<sharp-next>[\"Показать сводку\",\"Сравнить с прошлым отчётом\"]</sharp-next>";
-    var folder = Directory.CreateDirectory(Path.Combine(root, "next-actions")).FullName;
-    using var provider = new TitleProvider(Task.FromResult(new ChatResult(new(), "stop", null, null)), answer);
-    var agent = new AgentRunner(new ToolRegistry(new ToolContext { WorkingDirectory = folder }), new ChatStore(folder, folder))
-        { Api = provider, AutoChatTitles = false };
-    await agent.RunAsync("Подготовь отчёт.", [], "fake", default);
-    var reply = agent.History[^1];
-    Check(provider.ReplyPrompt?.Contains("<sharp-next>", StringComparison.Ordinal) == true && AgentRunner.ExtractText(reply["content"]) == "Отчёт готов." &&
-        AgentRunner.NextActionsOf(reply).SequenceEqual(["Показать сводку", "Сравнить с прошлым отчётом"]),
-        "the work prompt requests suggestions and stores them separately from the answer");
-    agent.SuggestNextActions = false;
-    await agent.RunAsync("Обнови отчёт.", [], "fake", default);
-    reply = agent.History[^1];
-    Check(provider.ReplyPrompt?.Contains("<sharp-next>", StringComparison.Ordinal) == false && AgentRunner.ExtractText(reply["content"]) == "Отчёт готов." &&
-        AgentRunner.NextActionsOf(reply).Length == 0, "disabling suggestions refreshes the prompt and keeps stray suggestions out of the answer and history");
 }
 
 static async Task ComputerInventoryAsync(string root)
@@ -1235,6 +595,28 @@ static async Task ComputerInventoryAsync(string root)
     Check(tools.Definitions.All(definition => definition?["function"]?["name"]?.ToString() is not (ComputerInventory.FindFolders or ComputerInventory.ListApps)) &&
         (await tools.ExecuteAsync(ComputerInventory.FindFolders, names, Decline, default)).IsError && requests == 3,
         "sandbox never offers or starts whole-PC inventory tools");
+}
+
+static async Task ComputerLaunchAsync(string root)
+{
+    var app = Path.Combine(root, "launch data");
+    Directory.CreateDirectory(app);
+    var context = new ToolContext { WorkingDirectory = root, AppFolder = app, ComputerUse = true };
+    var tools = new ToolRegistry(context);
+    var args = new JsonObject { ["action"] = "launch", ["path"] = Path.Combine(root, "missing.exe") };
+    Task<ToolOutcome> Launch() => tools.ExecuteAsync(ComputerTools.Name, args.ToJsonString(), request => Task.FromResult(request.AlwaysAsk), default);
+    foreach (var arguments in new[] { null, " ", "\"\"" })
+    {
+        args["arguments"] = arguments;
+        var result = await Launch();
+        Check(result.IsError && result.Output.StartsWith("Ошибка: не удалось запустить"), "empty launch arguments allow Windows to resolve the program: " + result.Output);
+    }
+    args["arguments"] = ".";
+    var guarded = await Launch();
+    Check(guarded.IsError && guarded.Output.StartsWith("Ошибка: Здесь лежат секреты программы"), "an explicit protected directory argument remains blocked");
+    args["arguments"] = $"--open \"{Path.Combine(app, "state.json")}\" --view";
+    guarded = await Launch();
+    Check(guarded.IsError && guarded.Output.StartsWith("Ошибка: Это служебные файлы"), "an explicit protected application file argument remains blocked");
 }
 
 static async Task VoiceDownloadResumeAsync(string root)
@@ -1327,36 +709,6 @@ static async Task AppUpdateResumeAsync(string root)
     Check(await updates.OpenVerifiedAsync(expected!, default) == null, "an altered installer with the expected size is rejected before launch");
 }
 
-static async Task UiChecksAsync(string root)
-{
-    var work = Path.Combine(root, "ui-checks");
-    var data = Path.Combine(root, "ui-checks-data");
-    Directory.CreateDirectory(work);
-    var context = new ToolContext { WorkingDirectory = work, AppFolder = data };
-    context.ReadBrowser = (url, selector, text, ct) =>
-        Task.FromResult(new BrowserTools.Snapshot(url ?? "https://example.org", "Test", "", [], selector == "#present", true));
-    var tools = new ToolRegistry(context);
-    const string save = """
-        {"action":"save","id":"regression-ui","mode":"browser",
-         "suite":{"checks":[{"target":"https://example.org","selector":"#present"},
-                            {"target":"https://example.org","selector":"#missing"}]}}
-        """;
-    var stored = await tools.ExecuteAsync(LocalTestTools.Name, save, null, default);
-    Check(!stored.IsError, "UI suite is stored locally");
-    var failed = await tools.ExecuteAsync(LocalTestTools.Name, """{"action":"run","id":"regression-ui"}""", null, default, allowBrowser: true);
-    Check(failed.IsError && failed.Output.Contains("1/2") && failed.Output.Contains("#missing"),
-        "failed UI assertions produce a failed tool outcome, not a false success: " + failed.Output);
-    const string passing = """
-        {"action":"save","id":"passing-ui","mode":"browser",
-         "suite":{"checks":[{"target":"https://example.org","selector":"#present"}]}}
-        """;
-    Check(!(await tools.ExecuteAsync(LocalTestTools.Name, passing, null, default)).IsError, "passing UI suite stored");
-    var denied = await tools.ExecuteAsync(LocalTestTools.Name, """{"action":"run","id":"passing-ui"}""", null, default);
-    Check(denied.IsError, "browser test requires a request to use a page");
-    var succeeded = await tools.ExecuteAsync(LocalTestTools.Name, """{"action":"run","id":"passing-ui"}""", null, default, allowBrowser: true);
-    Check(!succeeded.IsError && succeeded.Output.Contains("1/1"), "passing UI assertions still succeed");
-}
-
 static async Task LocalIntelligenceChecksAsync(string root)
 {
     var working = Path.Combine(root, "research-project");
@@ -1378,30 +730,14 @@ static async Task LocalIntelligenceChecksAsync(string root)
         ["checks"] = new JsonArray(new JsonObject { ["kind"] = "contains", ["path"] = path, ["expected"] = "not present" })
     }.ToJsonString(), null, default);
     Check(fail.IsError && fail.Output.Contains("0/1"), "mandatory contract failure is an error");
-    var selection = ToolDefinitionSelection.Initial("Исправь метод класса в C# проекте. Выполни критерии приёмки.");
-    Check(selection("apply_patch") && selection(LocalContractEngine.Name) && !selection(LocalTestTools.Name),
-          "edit tasks with explicit acceptance criteria retain the contract tool");
-    var ambiguous = ToolDefinitionSelection.Initial("Помоги разобраться");
-    Check(ambiguous("local_batch") && ambiguous(WebResearch.Name) && !ambiguous(BrowserTools.Name) && !ambiguous(ComputerTools.Name),
-          "ambiguous tasks start with compact local and web tools");
 }
 
-static void MemoryAndCache(string root)
+static void CacheChecks(string root)
 {
     var working = Path.Combine(root, "memory-project");
-    var context = new ToolContext { WorkingDirectory = working, AppFolder = Path.Combine(root, "memory-data") };
-    var source = Path.Combine(working, "Verified.cs");
-    Put(source, "class Verified {}");
-    var fact = new TaskMemory.Fact(source, FileChanges.CurrentHash(source)!, DateTimeOffset.UtcNow);
-    TaskMemory.Remember(context, [fact with { Verification = "dotnet build" }]);
-    TaskMemory.Remember(context, [fact]);
-    Check(TaskMemory.Relevant(context, "Verified.cs")?.Contains("код выхода 0: dotnet build") == true, "verified unchanged file and check remembered");
-    Put(source, "class Changed {}");
-    Check(TaskMemory.Relevant(context, "Verified.cs") == null, "stale evidence is discarded");
-    TaskMemory.Save(context, "pending.json", new("request", 3, null, [], ["exec_command"]));
-    Check(TaskMemory.Load(context, "pending.json", "request", 4)?.Pending is ["exec_command"] &&
-        TaskMemory.Load(context, "pending.json", "next", 4) == null, "pending operations survive restart for the original request");
-    var cache = Path.Combine(context.AppFolder!, "cache");
+    var source = Path.Combine(working, "Source.cs");
+    Put(source, "class Source {}");
+    var cache = Path.Combine(root, "memory-data", "cache");
     var expired = Path.Combine(cache, "expired.txt");
     var excess = Path.Combine(cache, "excess.txt");
     var recent = Path.Combine(cache, "recent.txt");
@@ -1415,13 +751,13 @@ static void MemoryAndCache(string root)
     Check(!File.Exists(expired) && !File.Exists(excess) && File.Exists(recent) && File.Exists(source), "cache age, quota and active grace period");
 
     Put(Path.Combine(working, "SharpAgent.csproj"), "<Project />");
-    var scratch = Path.Combine(working, ".sharpagent", "tmp");
+    var scratch = Path.Combine(working, AppPaths.ProjectDataDirectory, "tmp");
     var abandonedRun = VerificationRun();
     var busyRun = VerificationRun();
     var recentRun = VerificationRun();
     var unmarked = Path.Combine(scratch, Guid.NewGuid().ToString("N"));
     var unrelated = Path.Combine(working, "sharp_agent_build_check_old");
-    var savedReport = Path.Combine(working, ".sharpagent", "report.json");
+    var savedReport = Path.Combine(working, AppPaths.ProjectDataDirectory, "report.json");
     Directory.CreateDirectory(unmarked);
     Directory.CreateDirectory(unrelated);
     Put(savedReport, "{}");
@@ -1452,175 +788,6 @@ sealed class DownloadHandler(Func<HttpRequestMessage, HttpResponseMessage> respo
 {
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
         Task.FromResult(respond(request));
-}
-
-sealed class InspectionProvider : IChatProvider
-{
-    public int Calls { get; private set; }
-    public Task<List<ModelInfo>> ListModelsAsync(CancellationToken ct) => Task.FromResult<List<ModelInfo>>([]);
-    public Task<ChatResult> CompleteAsync(string model, IReadOnlyList<JsonNode> messages, JsonArray? tools, int? maxTokens, string? effort,
-        Action<string?, bool> reportText, Action<ModelProgress> reportProgress, CancellationToken ct, bool callTools = true, Action<int, int>? retrying = null)
-    {
-        if (++Calls >= 5) return Task.FromResult(new ChatResult(new JsonObject { ["content"] = "Verified." }, "stop", null, null));
-        var command = Calls == 2 ? "git status --short;  git diff --stat; git diff -- App.xaml" : "git status --short; git diff --stat; git diff -- App.xaml";
-        var args = Calls == 3
-            ? new JsonObject { ["patch"] = "*** Begin Patch\n*** Update File: App.xaml\n@@\n-FontFamily=Before\n+FontFamily=After\n*** End Patch" }
-            : new JsonObject { ["command"] = command };
-        return Task.FromResult(new ChatResult(new JsonObject
-        {
-            ["tool_calls"] = new JsonArray(new JsonObject
-            {
-                ["id"] = $"inspection_{Calls}", ["function"] = new JsonObject
-                    { ["name"] = Calls == 3 ? PatchTool.Name : "exec_command", ["arguments"] = args.ToJsonString() },
-            }),
-        }, "tool_calls", null, null));
-    }
-    public void Dispose() { }
-}
-
-sealed class FakeProvider(long? fixedInput, int toolCalls) : IChatProvider
-{
-    public int Calls { get; private set; }
-    public long PeakInput { get; private set; }
-    public long TotalInput { get; private set; }
-    public Task<List<ModelInfo>> ListModelsAsync(CancellationToken ct) => Task.FromResult<List<ModelInfo>>([]);
-    public Task<ChatResult> CompleteAsync(string model, IReadOnlyList<JsonNode> messages, JsonArray? tools, int? maxTokens, string? effort,
-        Action<string?, bool> reportText, Action<ModelProgress> reportProgress, CancellationToken ct, bool callTools = true, Action<int, int>? retrying = null)
-    {
-        Calls++;
-        long input = fixedInput ?? (HistoryCompressor.EstimateAll(messages) + HistoryCompressor.Estimate(tools));
-        TotalInput += input;
-        PeakInput = Math.Max(PeakInput, input);
-        if (fixedInput == null && !messages.Any(message => message["role"]?.ToString() == "user" &&
-                message["content"]?.ToString().Contains("sentinel:") == true))
-            throw new InvalidOperationException("The active request was lost during local compaction.");
-        var usage = new UsageInfo(input, 10, input > 1_000 ? 1_000 : 0, 10);
-        if (Calls > toolCalls) return Task.FromResult(new ChatResult(new JsonObject { ["content"] = "Verified." }, "stop", usage, null));
-        return Task.FromResult(new ChatResult(new JsonObject
-        {
-            ["tool_calls"] = new JsonArray(new JsonObject
-            {
-                ["id"] = "test_" + Calls,
-                ["function"] = new JsonObject
-                {
-                    ["name"] = fixedInput == null ? "local_batch" : "get_file_info",
-                    ["arguments"] = fixedInput == null ? new JsonObject { ["operations"] = new JsonArray(new JsonObject
-                        { ["name"] = "read", ["arguments"] = new JsonObject { ["path"] = $"source_{Calls}.txt" } }) } :
-                        new JsonObject { ["path"] = "missing_" + Calls },
-                },
-            }),
-        }, "tool_calls", usage, null));
-    }
-    public void Dispose() { }
-}
-
-sealed class TitleProvider(Task<ChatResult> title, string answer = "Ответ") : IChatProvider
-{
-    public int TitleCalls { get; private set; }
-    public string? Subject { get; private set; }
-    public string? TitlePrompt { get; private set; }
-    public string? ReplyPrompt { get; private set; }
-    public int? TitleTokenLimit { get; private set; }
-    public Task<List<ModelInfo>> ListModelsAsync(CancellationToken ct) => Task.FromResult<List<ModelInfo>>([]);
-    public Task<ChatResult> CompleteAsync(string model, IReadOnlyList<JsonNode> messages, JsonArray? tools, int? maxTokens, string? effort,
-        Action<string?, bool> reportText, Action<ModelProgress> reportProgress, CancellationToken ct, bool callTools = true, Action<int, int>? retrying = null)
-    {
-        if (callTools)
-        {
-            ReplyPrompt = messages[0]["content"]?.ToString();
-            return Task.FromResult(new ChatResult(new JsonObject { ["content"] = answer }, "stop", null, null));
-        }
-        TitleCalls++;
-        Subject = messages[1]["content"]?.ToString();
-        TitlePrompt = messages[0]["content"]?.ToString();
-        TitleTokenLimit = maxTokens;
-        return title.WaitAsync(ct);
-    }
-    public void Dispose() { }
-}
-
-sealed class SubagentProvider : IChatProvider
-{
-    public int WorkerCalls { get; private set; }
-    bool _delegated;
-    public Task<List<ModelInfo>> ListModelsAsync(CancellationToken ct) => Task.FromResult<List<ModelInfo>>([]);
-    public Task<ChatResult> CompleteAsync(string model, IReadOnlyList<JsonNode> messages, JsonArray? tools, int? maxTokens, string? effort,
-        Action<string?, bool> reportText, Action<ModelProgress> reportProgress, CancellationToken ct, bool callTools = true, Action<int, int>? retrying = null)
-    {
-        if (messages.Any(message => AgentRunner.Role(message) == "user" &&
-            AgentRunner.ExtractText(message["content"])?.Contains("Assignment from the main agent:", StringComparison.Ordinal) == true))
-            return ++WorkerCalls <= 6 ? Call($"read-{WorkerCalls}", "get_file_info", new() { ["path"] = $"fixture-{WorkerCalls}" }) :
-                Task.FromResult(new ChatResult(new JsonObject { ["content"] = "All fixture paths checked." }, "stop", null, null));
-        if (_delegated) return Task.FromResult(new ChatResult(new JsonObject { ["content"] = "Verified." }, "stop", null, null));
-        _delegated = true;
-        return Call("delegate", "delegate_tasks", new() { ["tasks"] = new JsonArray(new JsonObject
-            { ["title"] = "Fixture paths", ["task"] = "Check each fixture path." }) });
-
-        static Task<ChatResult> Call(string id, string name, JsonObject args) => Task.FromResult(new ChatResult(new JsonObject
-        {
-            ["tool_calls"] = new JsonArray(new JsonObject { ["id"] = id,
-                ["function"] = new JsonObject { ["name"] = name, ["arguments"] = args.ToJsonString() } }),
-        }, "tool_calls", null, null));
-    }
-    public void Dispose() { }
-}
-
-sealed class CompactionProvider(int toolCalls = 4, string summaryFinish = "stop", bool holdSummary = false) : IChatProvider
-{
-    readonly TaskCompletionSource _summary = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    int _steps;
-    public int Summaries { get; private set; }
-    public IReadOnlyList<JsonNode>? Messages { get; private set; }
-    public bool Overlapped { get; private set; }
-    public Task<List<ModelInfo>> ListModelsAsync(CancellationToken ct) => Task.FromResult<List<ModelInfo>>([]);
-    public async Task<ChatResult> CompleteAsync(string model, IReadOnlyList<JsonNode> messages, JsonArray? tools, int? maxTokens, string? effort,
-        Action<string?, bool> reportText, Action<ModelProgress> reportProgress, CancellationToken ct, bool callTools = true, Action<int, int>? retrying = null)
-    {
-        if (!callTools)
-        {
-            Summaries++;
-            if (holdSummary) await Task.Delay(Timeout.Infinite, ct);
-            else if (toolCalls > 0) await _summary.Task.WaitAsync(ct);
-            return new(new JsonObject { ["content"] = "Archived decisions and pending work." }, summaryFinish, new UsageInfo(100, 10), null);
-        }
-        Messages = messages;
-        if (toolCalls > 0 && Summaries > 0)
-        {
-            Overlapped |= !_summary.Task.IsCompleted;
-            _summary.TrySetResult();
-        }
-        await Task.Delay(40, ct);
-        if (++_steps <= toolCalls)
-            return new(new JsonObject
-            {
-                ["content"] = $"Decision at step {_steps}: " + new string('x', 1_100),
-                ["tool_calls"] = new JsonArray(new JsonObject
-                {
-                    ["id"] = "inspect-" + _steps,
-                    ["function"] = new JsonObject { ["name"] = "get_file_info", ["arguments"] = new JsonObject { ["path"] = "fixture-" + _steps }.ToJsonString() },
-                }),
-            }, "tool_calls", null, null);
-        return new(new JsonObject { ["content"] = "Done." }, "stop", null, null);
-    }
-    public void Dispose() { }
-}
-
-sealed class ExpansionProvider : IChatProvider
-{
-    public List<JsonArray> Definitions { get; } = [];
-    public Task<List<ModelInfo>> ListModelsAsync(CancellationToken ct) => Task.FromResult<List<ModelInfo>>([]);
-    public Task<ChatResult> CompleteAsync(string model, IReadOnlyList<JsonNode> messages, JsonArray? tools, int? maxTokens, string? effort,
-        Action<string?, bool> reportText, Action<ModelProgress> reportProgress, CancellationToken ct, bool callTools = true, Action<int, int>? retrying = null)
-    {
-        Definitions.Add(tools!);
-        if (Definitions.Count >= 3) return Task.FromResult(new ChatResult(new JsonObject { ["content"] = "Done." }, "stop", null, null));
-        return Task.FromResult(new ChatResult(new JsonObject
-        {
-            ["tool_calls"] = new JsonArray(new JsonObject { ["id"] = "expand" + Definitions.Count,
-                ["function"] = new JsonObject { ["name"] = "enable_tools", ["arguments"] = """{"tool":"get_system_info"}""" } }),
-        }, "tool_calls", null, null));
-    }
-    public void Dispose() { }
 }
 
 public static class ContractFixture

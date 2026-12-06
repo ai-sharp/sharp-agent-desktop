@@ -1,41 +1,25 @@
 namespace SharpAgent.Core;
 
-public enum AgentProvider { Tooken, ChatGpt, Groq, Gemini, OpenRouter, Mistral, OpenAI, Anthropic }
+public enum AgentProvider { Tooken, ChatGpt, Groq, Gemini, OpenRouter, Mistral, OpenAI, Anthropic, DeepSeek }
 
 public sealed class AppConfig
 {
     public const string DefaultBaseUrl = "https://tooken.club/v1";
-    internal const string GeminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta";
     public const string DefaultImageModel = "gpt-image-2";
-    public static readonly AgentProvider[] ImageProviders = [AgentProvider.Tooken, AgentProvider.Gemini, AgentProvider.Mistral, AgentProvider.OpenRouter];
     internal static readonly string[] StandardEffortLevels = ["low", "medium", "high"];
     public static readonly string[] EffortLevels = ["minimal", .. StandardEffortLevels, "xhigh", "max", "ultra"];
 
     public AgentProvider Provider { get; private init; }
     Dictionary<AgentProvider, string> ApiKeys { get; init; } = [];
-    public string? ApiKey => ApiKeyFor(AgentProvider.Tooken);
-    public string? GroqApiKey => ApiKeyFor(AgentProvider.Groq);
-    public string BaseUrl { get; private init; } = DefaultBaseUrl;
     public string? Model { get; private init; }
-    Dictionary<AgentProvider, string> ImageModels { get; init; } = [];
-    public string? ImageModel => ImageModels.GetValueOrDefault(AgentProvider.Tooken);
-    public bool ImagesLikeChat { get; private init; }
     public string? ReasoningEffort { get; private init; }
     public string WorkingDirectory { get; private init; } = "";
     public bool Sandbox { get; private init; }
-    public bool UseSubagents { get; private init; }
-    public bool AutoChatTitles { get; private init; }
     internal bool SuggestNextActions { get; private init; }
     public bool RussianLanguage { get; private init; }
-    public bool ComputerUse { get; private init; }
-    internal LocalLanguageModel? LocalModel { get; private init; }
     internal NetworkSettings Network { get; private init; } = new();
-    public int? MaxTokens { get; private init; }
-    public long? DayLimit { get; private init; }
-    public long? MonthLimit { get; private init; }
     public string? LoadError { get; private init; }
-    public bool HasApiKey => ApiKey != null;
-    public bool HasGroqKey => GroqApiKey != null;
+    internal string VpnProfiles { get; private init; } = "";
 
     public string? ApiKeyFor(AgentProvider provider) => ApiKeys.GetValueOrDefault(provider) is { Length: > 0 } key ? key : null;
 
@@ -68,39 +52,24 @@ public sealed class AppConfig
         return new()
         {
             LoadError = loadError,
+            VpnProfiles = Get("AGENT_VPN_PROFILES") ?? "",
             Provider = provider,
             ApiKeys = Enum.GetValues<AgentProvider>().Where(p => p != AgentProvider.ChatGpt)
                 .ToDictionary(p => p, p => CleanKey(Get(KeyOf(p, "API_KEY")))),
-            BaseUrl = NormalizeBaseUrl(Get("TOOKEN_BASE_URL") ?? DefaultBaseUrl),
             Model = provider == AgentProvider.Gemini && configuredModel?.StartsWith("models/", StringComparison.OrdinalIgnoreCase) == true
                 ? configuredModel["models/".Length..] : configuredModel,
-            ImageModels = ImageProviders.Where(p => Get(KeyOf(p, "IMAGE_MODEL")) != null).ToDictionary(p => p, p => Get(KeyOf(p, "IMAGE_MODEL"))!),
-            ImagesLikeChat = Get("AGENT_IMAGE_PROVIDER")?.ToLowerInvariant() == "chat",
             ReasoningEffort = Get(KeyOf(provider, "REASONING_EFFORT"))?.ToLowerInvariant() is { } effort && EffortLevels.Contains(effort) ? effort : null,
             WorkingDirectory = workDir,
             Sandbox = sandbox,
-            UseSubagents = IsTrue("AGENT_USE_SUBAGENTS"),
-            AutoChatTitles = !string.Equals(Get("AGENT_AUTO_CHAT_TITLES"), "false", StringComparison.OrdinalIgnoreCase),
             SuggestNextActions = !string.Equals(Get("AGENT_SUGGEST_NEXT_ACTIONS"), "false", StringComparison.OrdinalIgnoreCase),
             RussianLanguage = IsRussianLanguage(Get("AGENT_LANGUAGE")),
-            ComputerUse = IsTrue("AGENT_COMPUTER_USE"),
-            LocalModel = LocalLanguageModel.FromSettings(Get("AGENT_LOCAL_AI_URL"), Get("AGENT_LOCAL_AI_MODEL")),
             // The saved route is unknown, so a proxy route that never connects keeps traffic from bypassing a configured VPN.
             Network = loadError == null ? NetworkSettings.Load(key => vars.GetValueOrDefault(key))
                 : new(NetworkMode.Proxy) { Blocked = "Сеть отключена: не удалось прочитать файл настроек .env." },
-            MaxTokens = int.TryParse(Get("TOOKEN_MAX_TOKENS"), out var mt) && mt > 0 ? mt : null,
-            DayLimit = ParseMillions(Get("AGENT_DAY_LIMIT_MLN")),
-            MonthLimit = ParseMillions(Get("AGENT_MONTH_LIMIT_MLN")),
         };
     }
 
-    public string ImageModelOf(AgentProvider provider) => ImageModels.GetValueOrDefault(provider) ?? ImageModelsOf(provider)[0];
-
-    // Images follow the chat provider only where its API can draw; otherwise Tooken Club draws them.
-    public AgentProvider ImageProvider => ImagesLikeChat && Provider != AgentProvider.Tooken && ImageProviders.Contains(Provider) && ApiKeyFor(Provider) != null
-        ? Provider : AgentProvider.Tooken;
-
-    public static string[] ImageModelsOf(AgentProvider provider) => provider switch
+    static string[] ImageModelsOf(AgentProvider provider) => provider switch
     {
         AgentProvider.Gemini => ["gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image", "gemini-3-pro-image"],
         AgentProvider.Mistral => ["mistral-medium-latest", "mistral-large-latest"],
@@ -110,33 +79,10 @@ public sealed class AppConfig
 
     public static string KeyOf(AgentProvider provider, string setting) => provider.ToString().ToUpperInvariant() + "_" + setting;
 
-    public static string DefaultBaseUrlOf(AgentProvider provider) => provider switch
-    {
-        AgentProvider.Groq => Groq.BaseUrl,
-        AgentProvider.Gemini => GeminiBaseUrl + "/openai",
-        AgentProvider.OpenRouter => "https://openrouter.ai/api/v1",
-        AgentProvider.Mistral => "https://api.mistral.ai/v1",
-        AgentProvider.OpenAI => OpenAiResponsesClient.BaseUrl,
-        AgentProvider.Anthropic => AnthropicClient.BaseUrl,
-        _ => DefaultBaseUrl,
-    };
-
     public static string CleanKey(string? key)
     {
         key = key?.Trim() ?? "";
         return key.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? key[7..].Trim() : key;
-    }
-
-    public static long? ParseMillions(string? value) =>
-        double.TryParse(value?.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var millions) &&
-        millions > 0 && millions < 1e9 ? (long)Math.Round(millions * 1_000_000) : null;
-
-    public static string NormalizeBaseUrl(string url)
-    {
-        url = url.Trim().TrimEnd('/');
-        const string suffix = "/chat/completions";
-        if (url.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) url = url[..^suffix.Length];
-        return url.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? url : url + "/v1";
     }
 
     public static readonly string EnvTemplate = $"""
@@ -205,11 +151,8 @@ public sealed class AppConfig
         AGENT_AUTO_CHAT_TITLES=true
         AGENT_SUGGEST_NEXT_ACTIONS=true
         # Необязательно: уже запущенная модель с локальным OpenAI-совместимым API, например http://127.0.0.1:11434/v1
-        AGENT_LOCAL_AI_URL=
-        AGENT_LOCAL_AI_MODEL=
         AGENT_LANGUAGE=en
         # true — агент управляет программами на экране и смотрит скриншоты (скриншоты расходуют много токенов)
-        AGENT_COMPUTER_USE=false
         # Свои лимиты расхода в миллионах токенов баланса Tooken Club (пусто — без лимита)
         # AGENT_DAY_LIMIT_MLN=5
         # AGENT_MONTH_LIMIT_MLN=50

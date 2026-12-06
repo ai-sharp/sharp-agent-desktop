@@ -84,13 +84,20 @@ partial class ShellTools
         """, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace)]
     private static partial Regex FileInspection();
 
-    [GeneratedRegex(@"\Agit[ \t]+(?:status(?:[ \t]+(?:--short|--branch|-s|-b|--porcelain(?:=v[12])?))*|diff(?:[ \t]+(?:--stat|--name-only|--name-status|--cached|--staged|--no-ext-diff|--no-textconv))*(?:[ \t]+--(?:[ \t]+[\w.\\/-]+)*)?)\z")]
+    [GeneratedRegex(@"\Agit[ \t]+(?:status(?:[ \t]+(?:--short|--branch|-s|-b|--porcelain(?:=v[12])?))*|diff(?:[ \t]+(?:--check|--stat|--name-only|--name-status|--cached|--staged|--no-ext-diff|--no-textconv))*(?:[ \t]+--(?:[ \t]+[\w.\\/-]+)*)?)\z")]
     private static partial Regex GitInspection();
+
+    internal static string[] VerificationSequence(string command)
+    {
+        var steps = command.Split(';', StringSplitOptions.TrimEntries);
+        return steps is { Length: > 1 and <= 6 } && steps.All(step =>
+            Regex.IsMatch(step, @"\A[\w.\\/: =-]+\z") && (ProjectVerification.Command(step) || ProjectVerification.DiffCheck(step))) ? steps : [];
+    }
 
     internal sealed class Sessions
     {
         const string RunningPrefix = "Команда выполняется. session_id=";
-        (string Id, Task<string> Result, CancellationTokenSource Cancellation, string? Command)? _active;
+        (string Id, Task<(string Output, JsonArray? Results)> Result, CancellationTokenSource Cancellation, string? Command)? _active;
         internal string? PendingOutput => _active is { } active ? Running(active.Id) : null;
 
         internal async Task<string> RunAsync(ToolArgs args, ToolContext context, CancellationToken ct)
@@ -100,7 +107,7 @@ partial class ShellTools
             {
                 if (_active is not { } session || session.Id != id) throw new ToolException("Сессия команды не найдена.");
                 args.CompletedCommand = session.Command;
-                try { return await session.Result.WaitAsync(ct); }
+                try { return await CompleteAsync(session.Result.WaitAsync(ct)); }
                 finally
                 {
                     if (session.Result.IsCompleted)
@@ -112,29 +119,54 @@ partial class ShellTools
             }
             if (_active != null) throw new ToolException("Сначала получите результат запущенной команды.");
             var commands = Commands(args);
+            var steps = commands.Length == 1 && ShellOf(args) == CommandShell.PowerShell ? VerificationSequence(commands[0]) : [];
             int yield = args.Int("yield_ms", 0);
-            if (yield <= 0 || commands.All(ProjectVerification.Command)) return await ExecuteAsync(ct);
+            if (yield <= 0 || steps.Length > 0 || commands.All(ProjectVerification.Command)) return await CompleteAsync(ExecuteAsync(ct));
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var result = ExecuteAsync(cancellation.Token);
             await Task.WhenAny(result, Task.Delay(Math.Clamp(yield, 100, 10_000), ct));
             if (result.IsCompleted || ct.IsCancellationRequested)
             {
-                using (cancellation) return await result;
+                using (cancellation) return await CompleteAsync(result);
             }
             var sessionId = Guid.NewGuid().ToString("N");
             _active = (sessionId, result, cancellation, commands.Length == 1 ? commands[0] : null);
             return Running(sessionId);
 
-            async Task<string> ExecuteAsync(CancellationToken token)
+            async Task<string> CompleteAsync(Task<(string Output, JsonArray? Results)> pending)
             {
-                var outputs = await Task.WhenAll(commands.Select(command => Task.Run(() => RunCommandAsync(new ToolArgs(new JsonObject
+                var (output, results) = await pending;
+                args.CommandResults = results;
+                return output;
+            }
+
+            async Task<(string Output, JsonArray? Results)> ExecuteAsync(CancellationToken token)
+            {
+                var directory = args.Optional("working_directory");
+                int timeout = Math.Clamp(args.Int("timeout_seconds", 120), 1, 1800);
+                Task<string> Run(string command, int seconds) => RunCommandAsync(new ToolArgs(new JsonObject
                 {
-                    ["command"] = command, ["shell"] = args.Optional("shell"), ["working_directory"] = args.Optional("working_directory"),
-                    ["timeout_seconds"] = args.Int("timeout_seconds", 120),
-                }), context, token, true), token)));
-                if (outputs.Length == 1) return outputs[0];
-                return CommandLog.ExitPrefix + (outputs.All(output => CommandLog.ResultOf(output) == "код 0") ? "0" : "1") +
-                    "\n" + string.Join("\n\n", outputs.Select((output, index) => $"Команда {index + 1}\n{output}"));
+                    ["command"] = command, ["shell"] = args.Optional("shell"), ["working_directory"] = directory,
+                    ["timeout_seconds"] = seconds,
+                }), context, token, true);
+                if (commands.Length == 1 && steps.Length == 0) return (await Run(commands[0], timeout), null);
+                var executed = steps.Length > 0 ? steps : commands;
+                var outputs = new string[executed.Length];
+                if (steps.Length > 0)
+                {
+                    var elapsed = Stopwatch.StartNew();
+                    for (int i = 0; i < steps.Length; i++)
+                    {
+                        int remaining = timeout - (int)elapsed.Elapsed.TotalSeconds;
+                        outputs[i] = remaining > 0 ? await Run(steps[i], remaining) : CommandLog.TimeoutPrefix;
+                    }
+                }
+                else outputs = await Task.WhenAll(commands.Select(command => Task.Run(() => Run(command, timeout), token)));
+                var results = new JsonArray([.. executed.Zip(outputs).Where(pair =>
+                    ProjectVerification.Command(pair.First) || ProjectVerification.DiffCheck(pair.First)).Select(pair => new JsonObject
+                    { ["command"] = pair.First, ["working_directory"] = directory, ["output"] = pair.Second })]);
+                return (CommandLog.ExitPrefix + (outputs.All(output => CommandLog.ResultOf(output) == "код 0") ? "0" : "1") +
+                    "\n" + string.Join("\n\n", outputs.Select((output, index) => $"Команда {index + 1}\n{output}")), results.Count > 0 ? results : null);
             }
         }
 

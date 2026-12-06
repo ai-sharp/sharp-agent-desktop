@@ -15,9 +15,8 @@
                     <StackPanel x:Name="Transcript"/>
                     <ui:Shimmer x:Name="StatusText" AlwaysAnimate="True" TextTrimming="CharacterEllipsis"
                                Visibility="Collapsed" Margin="0,6,4,6" AutomationProperties.LiveSetting="Polite"/>
-                    <TextBox x:Name="StreamText" IsReadOnly="True" IsTabStop="False" TextWrapping="Wrap" Padding="0"
-                             Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Text}"
-                             Visibility="Collapsed" Margin="0,5,4,6" AutomationProperties.Name="{ui:Localized 'Ответ агента', 'Agent response'}"/>
+                    <ContentControl x:Name="StreamText" HorizontalContentAlignment="Stretch"
+                                    Visibility="Collapsed" Margin="0,2,4,6" AutomationProperties.Name="{ui:Localized 'Ответ агента', 'Agent response'}"/>
                     <TextBlock x:Name="ErrorText" TextWrapping="Wrap" Foreground="{DynamicResource DangerText}"
                                Visibility="Collapsed" Margin="0,8,4,8" AutomationProperties.LiveSetting="Assertive"/>
                     <Button x:Name="ChangesPill" Style="{StaticResource PillButton}" HorizontalAlignment="Center"
@@ -33,21 +32,12 @@
                 <TextBlock x:Name="ToastText" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
             </DockPanel>
         </Border>
-        <DockPanel Margin="0,7,0,0">
-            <Button x:Name="TalkPanel" DockPanel.Dock="Right" Style="{StaticResource RoundBase}" Width="42" Height="42"
-                    Margin="7,0,0,2" VerticalAlignment="Bottom" HorizontalContentAlignment="Center" Visibility="Collapsed"
-                    Cursor="Hand"
-                    ToolTip="{ui:Localized 'Прервать ответ и продолжить говорить', 'Interrupt the reply and continue speaking'}"
-                    AutomationProperties.Name="{ui:Localized 'Продолжить говорить', 'Continue speaking'}">
-                <Grid Width="42" Height="42" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
-                    <Grid.RenderTransform>
-                        <ScaleTransform x:Name="TalkScale"/>
-                    </Grid.RenderTransform>
-                    <Ellipse Fill="{DynamicResource VoiceOrbBg}"/>
-                    <ui:VoiceWave x:Name="TalkWave" Centered="True" Width="34" Height="29"/>
-                </Grid>
-            </Button>
-            <Border x:Name="CompactComposer" Background="{DynamicResource ComposerBg}" BorderBrush="{DynamicResource ComposerLine}" BorderThickness="1" CornerRadius="20" MinHeight="46" Padding="11,6,6,6"
+        <Grid Margin="0,7,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Border x:Name="CompactComposer" Background="{DynamicResource ComposerBg}" BorderBrush="{DynamicResource ComposerLine}" BorderThickness="1" CornerRadius="6" MinHeight="46" Padding="11,6,6,6"
                     MouseLeftButtonDown="Pill_MouseLeftButtonDown">
                 <Grid>
                     <Grid.RowDefinitions>
@@ -92,14 +82,37 @@
                                 ToolTip="{ui:Localized 'Прикрепить файлы (Ctrl+O)', 'Attach files (Ctrl+O)'}" AutomationProperties.Name="{ui:Localized 'Прикрепить файлы', 'Attach files'}" Click="AttachFiles_Click"/>
                         <Button Style="{StaticResource IconButton}" Content="&#xE8A7;" Margin="0,0,4,0"
                                 ToolTip="{ui:Localized 'Открыть полное окно', 'Open full window'}" AutomationProperties.Name="{ui:Localized 'Открыть полное окно', 'Open full window'}" Click="FullWindow_Click"/>
-                        <Button x:Name="StopActionButton" Style="{StaticResource SendButton}" Content="Stop" ContentTemplate="{StaticResource TaskStopIcon}"
+                        <Button x:Name="StopActionButton" Style="{StaticResource InputActionButton}" Content="Stop" ContentTemplate="{StaticResource TaskStopIcon}"
                                 Visibility="Collapsed" AutomationProperties.Name="{ui:Localized 'Остановить агента', 'Stop agent'}" Click="StopActionButton_Click"/>
-                        <Button x:Name="ActionButton" Style="{StaticResource SendButton}"
+                        <Button x:Name="ActionButton" Style="{StaticResource InputActionButton}"
                                 Content="&#xE74A;" AutomationProperties.Name="{ui:Localized 'Отправить', 'Send'}" Click="ActionButton_Click"/>
                     </StackPanel>
                 </Grid>
             </Border>
-        </DockPanel>
+            <DockPanel x:Name="TalkControls" Grid.Column="1" Background="Transparent" VerticalAlignment="Bottom"
+                       Margin="7,0,0,2" Visibility="Collapsed">
+                <Button x:Name="TalkPanel" DockPanel.Dock="Right" Panel.ZIndex="1" Style="{StaticResource RoundBase}" Width="42" Height="42"
+                        HorizontalContentAlignment="Center" Background="{DynamicResource VoiceOrbFg}" Cursor="Hand"
+                        AutomationProperties.HelpText="{ui:Localized 'Прервать ответ и продолжить говорить', 'Interrupt the reply and continue speaking'}"
+                        AutomationProperties.Name="{ui:Localized 'Продолжить говорить', 'Continue speaking'}">
+                    <Grid Width="36" Height="36" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
+                        <Grid.RenderTransform>
+                            <ScaleTransform x:Name="TalkScale"/>
+                        </Grid.RenderTransform>
+                        <Ellipse Fill="{DynamicResource VoiceOrbBg}"/>
+                        <ui:VoiceWave x:Name="TalkWave" Centered="True" Width="28" Height="24"/>
+                    </Grid>
+                </Button>
+                <Border x:Name="TalkAudioControls" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource LineStrong}"
+                        BorderThickness="1" CornerRadius="17" Padding="3,0,24,0" Margin="0,0,-21,0" VerticalAlignment="Center"
+                        Visibility="Collapsed" Opacity="0" IsHitTestVisible="False">
+                    <StackPanel Orientation="Horizontal">
+                        <ToggleButton x:Name="TalkSpeakerButton" Style="{StaticResource IconToggle}" Visibility="Collapsed"/>
+                        <ToggleButton x:Name="TalkMicrophoneButton" Style="{StaticResource IconToggle}" Visibility="Collapsed"/>
+                    </StackPanel>
+                </Border>
+            </DockPanel>
+        </Grid>
         <ContentControl x:Name="ComposerLoadingStatus" Style="{StaticResource ComposerLoading}" Margin="8,1,8,0"/>
     </StackPanel>
 </Window>

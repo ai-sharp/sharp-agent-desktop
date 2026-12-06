@@ -2,9 +2,10 @@ namespace SharpAgent.Agent;
 
 static partial class ProjectVerification
 {
+    internal const string SharpAgentTestsPassed = "Sharp Agent: migration, DPAPI, file reads, project index, local routing and model budget passed.";
     internal sealed record Recipe(string Directory, string[] Commands);
     internal sealed record Diagnostic(string File, int Line, string Code, string Message);
-    internal sealed record Result(string Report, bool Success, Diagnostic[] Diagnostics, bool Blocked = false);
+    internal sealed record Result(string Report, bool Success, Diagnostic[] Diagnostics, bool Blocked = false, bool TestsUnconfirmed = false);
 
     internal static Recipe? Detect(ToolContext context, string? source = null, bool testsOnly = false)
     {
@@ -16,7 +17,11 @@ static partial class ProjectVerification
             if (!directory.Exists || !PathHelper.SamePath(path, PathHelper.FinalPath(path))) break;
             bool Has(string file) => File.Exists(Path.Combine(path, file));
             if (directory.EnumerateFiles("*.csproj").Any() || directory.EnumerateFiles("*.sln").Any() || directory.EnumerateFiles("*.slnx").Any())
-                return new(path, testsOnly ? ["dotnet test --nologo"] : ["dotnet build --nologo", "dotnet test --no-build --nologo"]);
+            {
+                if (Has("Tests/SharpAgent.Tests.csproj")) return new(path, testsOnly ? ["dotnet run -c Release --project Tests/SharpAgent.Tests.csproj"] :
+                    ["dotnet build -c Release --nologo", "dotnet run -c Release --project Tests/SharpAgent.Tests.csproj"]);
+                return new(path, testsOnly ? ["dotnet test -c Release --nologo"] : ["dotnet build -c Release --nologo", "dotnet test -c Release --no-build --nologo"]);
+            }
             if (Has("go.mod"))
                 return new(path, testsOnly ? ["go test ./..."] : ["go vet ./...", .. (OnPath("staticcheck", working) ? new[] { "staticcheck ./..." } : []), "go test ./..."]);
             if (Has("Cargo.toml"))
@@ -65,7 +70,7 @@ static partial class ProjectVerification
             if (Location().Match(line) is not { Success: true } match ||
                 !int.TryParse(match.Groups["line"].Value, out int number)) continue;
             var code = match.Groups["code"].Value;
-            var text = AgentRunner.Clip(match.Groups["message"].Value.Trim(), 280);
+            var text = ChatPresentation.Clip(match.Groups["message"].Value.Trim(), 280);
             if (text.Length == 0) continue;
             found.Add(new(match.Groups["path"].Value.Trim(), number, code.Length > 0 ? code : "diagnostic", text));
         }
@@ -87,15 +92,23 @@ static partial class ProjectVerification
             (known == null ? "" : "\n\n" + known);
     }
 
-    internal static bool Command(string command) => Verification().IsMatch(command);
-    internal static bool Tests(string command) => TestCommand().IsMatch(command) && Command(command);
+    internal static bool Command(string command) => Verification().IsMatch(command) || ExecutableTests().IsMatch(command);
+    internal static bool DiffCheck(string command) => command.Trim().Equals("git diff --check", StringComparison.OrdinalIgnoreCase);
+    internal static bool Tests(string command) => ExecutableTests().IsMatch(command) || TestCommand().IsMatch(command) && Verification().IsMatch(command);
     internal static bool TestsExecuted(string output) => TestResults().IsMatch(output) ||
-        Regex.IsMatch(output, @"(?m)^ok\s+\S+\s+(?:\d|\(cached\))");
+        Regex.IsMatch(output, @"(?m)^(?:ok\s+\S+\s+(?:\d|\(cached\))|Passed ([1-9]\d*)/\1\r?$)") ||
+        output.Split('\n').Any(line => line.TrimEnd('\r') == SharpAgentTestsPassed);
     internal static string Transcript(ToolContext context, string output) =>
         context.LogsFolder != null && CommandLog.IdOf(output) is { } id ? CommandLog.Read(context.LogsFolder, id) ?? output : output;
 
     [GeneratedRegex(@"^\s*(?:dotnet\s+test|cargo\s+test|go\s+test|(?:npm|pnpm|yarn)\s+(?:run\s+)?test|(?:python\s+-m\s+)?pytest)\b", RegexOptions.IgnoreCase)]
     private static partial Regex TestCommand();
+    [GeneratedRegex("""
+        \A[ \t]*dotnet[ \t]+run(?:[ \t]+(?:--no-build|--no-restore|--no-launch-profile|(?:-c|--configuration)[ \t]+[\w.-]+))*
+        [ \t]+--project(?:[ \t]+|=)(?<quote>['"])?(?:(?(quote)[^'"\r\n;|&]+|[\w.:/\\-]+)[/\\])?
+        SharpAgent\.Tests\.csproj(?(quote)\k<quote>)(?:[ \t]+[^\r\n;|&]*)?\z
+        """, RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace)]
+    private static partial Regex ExecutableTests();
     [GeneratedRegex(@"(?im)(?:\b[1-9]\d*\s+passed\b|(?:total(?:\s+tests)?|passed|пройдено|всего)(?:\s+tests)?\s*:\s*[1-9]\d*|tests run\s*:\s*[1-9]\d*)")]
     private static partial Regex TestResults();
 

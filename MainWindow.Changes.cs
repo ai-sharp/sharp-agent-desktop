@@ -1,4 +1,4 @@
-﻿using System.Windows.Shell;
+using System.Windows.Shell;
 
 namespace SharpAgent;
 
@@ -124,8 +124,10 @@ public partial class MainWindow
             Taskbar.ProgressState != TaskbarItemProgressState.Paused ? TurnFilesForDisplay() : null;
         if (files?.Any(file => !file.Undone && IsChange(file)) != true) files = null;
         ChangesPill.Tag = files;
-        ChangesPill.Visibility = VisibleIf(files != null && IsShown(ChatPanel));
+        ChangesPill.Visibility = VisibleIf(files != null && IsShown(ChatPanel) && !IsShown(TalkPanel));
         ChangesPill.Content = files == null ? null : ChangesPillContent(files);
+        TalkChangesPill.Visibility = VisibleIf(files != null && IsShown(TalkPanel));
+        TalkChangesPill.Content = files == null ? null : ChangesPillContent(files);
         _compactChat?.ShowChanges(files == null ? null : ChangesPillContent(files));
     }
 
@@ -183,7 +185,6 @@ public partial class MainWindow
         {
             if (restored.Count > 0)
             {
-                await _agent.MarkFileChangeUndoneAsync(restored);
                 if (_previewChanges == null && _previewDiff == null && _previewPath != null &&
                     files.Any(file => file.Undone && PathHelper.SamePath(file.Path, _previewPath))) RenderPreviewBody();
             }

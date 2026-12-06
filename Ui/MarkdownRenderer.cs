@@ -3,7 +3,10 @@ using System.Windows.Documents;
 namespace SharpAgent.Ui;
 
 public sealed record MarkdownContext(PathRefs Paths, Func<string, string, Inline> FileLink, Func<string, string, Inline> WebLink,
-    Func<string, string?, Block> CodeBlock);
+    Func<string, string?, Block> CodeBlock)
+{
+    internal Func<string, string, Inline?>? WorkspaceLink { get; init; }
+}
 
 public sealed class MarkdownRenderer(MarkdownContext context)
 {
@@ -226,7 +229,8 @@ public sealed class MarkdownRenderer(MarkdownContext context)
     }
 
     Inline? FileLinkTo(string candidate, string text) =>
-        context.Paths.Resolve(candidate, allowRelative: true) is { } path ? context.FileLink(path, text) : null;
+        context.WorkspaceLink?.Invoke(candidate, text) ??
+        (context.Paths.Resolve(candidate, allowRelative: true) is { } path ? context.FileLink(path, text) : null);
 
     Inline Code(string code) =>
         FileLinkTo(code, code.Trim()) ?? new Run(" " + code + " ") { FontFamily = Theme.Mono, FontSize = 13 + ChatTextSize.Extra }.Paint(TextElement.BackgroundProperty, "Surface3").Paint(TextElement.ForegroundProperty, "Text");

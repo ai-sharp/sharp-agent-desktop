@@ -45,13 +45,17 @@ sealed class LocalVoice : IDisposable
     }
 
     internal static string RussianVoice(string? voice) => voice is "aidar" or "baya" or "kseniya" or "eugene" or "denis" ? voice : "xenia";
+    internal static bool FeminineRussianVoice(string? voice) => RussianVoice(voice) is "xenia" or "kseniya" or "baya";
+    internal static string RussianVoiceGuidance(bool feminine) => feminine
+        ? "\nUse feminine grammatical forms for your own first-person statements in Russian, such as «я готова» and «я проверила»."
+        : "\nUse masculine grammatical forms for your own first-person statements in Russian, such as «я готов» and «я проверил».";
     internal static string EnglishVoice(string? voice) => voice == "ryan" ? voice : "lessac";
 
-    internal static VoiceActivityDetector Detector()
+    internal static VoiceActivityDetector Detector(float minimumSilenceSeconds = 0.55f)
     {
         var config = new VadModelConfig();
         config.SileroVad.Model = Path.Combine(VoicePackage.Root, VoicePackage.Vad);
-        config.SileroVad.MinSilenceDuration = 0.55f;
+        config.SileroVad.MinSilenceDuration = minimumSilenceSeconds;
         config.SileroVad.MaxSpeechDuration = MaxSegmentSeconds;
         return new(config, 30);
     }
@@ -178,9 +182,9 @@ sealed class LocalVoice : IDisposable
         return (pcm, rate);
     }
 
-    internal static Task PlayAsync((short[] Pcm, int Rate) audio, CancellationToken ct, TalkAudio? capture, Action? playbackStarted) =>
+    internal static Task PlayAsync((short[] Pcm, int Rate) audio, CancellationToken ct, TalkAudio? capture, Action? playbackStarted, bool isCue = false) =>
         audio.Rate > 0 && audio.Pcm.Length > 0
-            ? Task.Run(() => SpeechPlayback.Play(audio.Pcm, audio.Rate, ct, capture, playbackStarted), ct) : Task.CompletedTask;
+            ? Task.Run(() => SpeechPlayback.Play(audio.Pcm, audio.Rate, ct, capture, playbackStarted, isCue), ct) : Task.CompletedTask;
 
     internal void PrepareSpeech(ReplyLanguage language)
     {

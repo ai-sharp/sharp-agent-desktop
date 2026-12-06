@@ -2,6 +2,7 @@ namespace SharpAgent.Core;
 
 public static class AppPaths
 {
+    internal const string ProjectDataDirectory = ".agentai";
     public static string InstalledModePath { get; } = Path.Combine(AppContext.BaseDirectory, "installed.mode");
     internal static string PortableModePath { get; } = Path.Combine(AppContext.BaseDirectory, "portable.mode");
     public static string InstalledDataFolder { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SharpAgent");
@@ -10,15 +11,14 @@ public static class AppPaths
     internal static bool ProtectSecrets => !PathHelper.SamePath(LegacyFolder, AppContext.BaseDirectory);
     public static string AppFolder { get; } = Path.Combine(LegacyFolder, "data");
     public static string EnvPath => In(DotEnv.FileName);
-    public static string ChatGptAuthPath => Path.Combine(AppFolder, "auth", "chatgpt.json");
     public static string HistoryFolder => In(@"history\chats");
     public static string LogsFolder => In(@"logs\tools");
     internal static string CheckpointsFor(string logsFolder) => PathHelper.SamePath(logsFolder, LogsFolder)
         ? In("checkpoints") : Path.GetFullPath(Path.Combine(logsFolder, "..", "changes"));
-    internal static string BrowserFolder => In(@"auth\browser");
     public static string DefaultWorkspace => In("workspace");
     public static string AttachmentsFolder => In("attachments");
-    public static string TempFolder => In("temp");
+    public static string TempFolder => ProtectSecrets && !IsInstalled
+        ? Path.Combine(LegacyFolder, ProjectDataDirectory, "temp") : In("temp");
     internal static string CacheFolder => In("cache");
     internal static string UpdatesFolder => In("updates");
     internal static string DatabaseFolder => In("database");
@@ -35,7 +35,8 @@ public static class AppPaths
         var dir = new DirectoryInfo(exeDir);
         for (; dir?.Parent is { } project; dir = project)
             if ((dir.Name.Equals("bin", StringComparison.OrdinalIgnoreCase) && project.EnumerateFiles("*.csproj").Any()) ||
-                (dir.Name.Equals(".sharpagent", StringComparison.OrdinalIgnoreCase) &&
+                ((dir.Name.Equals(ProjectDataDirectory, StringComparison.OrdinalIgnoreCase) ||
+                  dir.Name.Equals(".sharpagent", StringComparison.OrdinalIgnoreCase)) &&
                  PathHelper.IsInside(exeDir, Path.Combine(dir.FullName, "tmp")) && File.Exists(Path.Combine(project.FullName, "SharpAgent.csproj"))))
                 return project.FullName;
         return InstalledDataFolder;

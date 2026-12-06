@@ -100,8 +100,7 @@ public partial class MainWindow
                     using var voice = new LocalVoice(recognize: true, mode: mode);
                     return voice.RecognizeRecording(wav, ct);
                 }, ct)
-                : await Groq.TranscribeAsync(_config.GroqApiKey ?? throw new ApiException(
-                    Tr("Укажите API-ключ Groq в настройках.", "Enter the Groq API key in settings."), HttpStatusCode.Unauthorized), wav, ct);
+                : await _server!.TranscribeAsync(wav, ct);
             if (_voice != session) return;
             EndVoice(session);
             if (text.Length > 0) InsertDictation(text);
@@ -211,11 +210,11 @@ public partial class MainWindow
 
     bool RequireGroqVoiceKey()
     {
-        if (_config.HasGroqKey) return true;
-        ShowToast(Tr("Укажите API-ключ Groq для распознавания речи.", "Enter the Groq API key for speech recognition."),
-            ToastKind.Info, Tr("Указать ключ", "Enter API key"), ShowVoiceKeySettings);
+        if (_serverSpeechRecognition) return true;
+        ShowToast(Tr("На сервере не настроено распознавание речи.", "Speech recognition is unavailable on the server."),
+            ToastKind.Info, Tr("Настройки", "Settings"), ShowVoiceKeySettings);
         return false;
     }
 
-    void ShowVoiceKeySettings() => OpenSettings(_config.Provider == AgentProvider.Groq ? KeyPasswordBox : VoiceKeyBox);
+    void ShowVoiceKeySettings() => OpenSettings(VoiceRecognitionButton);
 }

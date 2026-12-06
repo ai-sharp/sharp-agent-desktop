@@ -5,12 +5,9 @@ namespace SharpAgent;
 public partial class MainWindow
 {
     const double DefaultSidebarWidth = 240, MinSidebarWidth = 208, MaxSidebarWidth = 480, RailWidth = 50, DockedMinWidth = 900;
-    const int ChatPageSize = 30;
 
     readonly List<ChatSummary> _chats = [];
-    FileInfo[]? _chatFiles;
-    int _nextChatFile;
-    bool _overlayOpen, _renderPending, _loadingChats;
+    bool _overlayOpen, _renderPending, _loadingChats, _chatsLoaded;
     Grid? _renaming;
     double _sidebarDragOffset;
     double? _sidebarWidthBeforeDrag;
@@ -121,7 +118,7 @@ public partial class MainWindow
     }
 
     Task? _chatOperation;
-    bool ChatFileBusy => _chatOperation != null || _attachmentImports > 0;
+    bool ChatFileBusy => _chatOperation != null;
 
     bool WaitForChatFile(bool busy)
     {
@@ -158,51 +155,36 @@ public partial class MainWindow
 
     Task OpenStartupChatAsync() => RunChatOperationAsync(async () =>
     {
-        var remembered = _state.CurrentChat;
-        var path = await Task.Run(() =>
-        {
-            string? path = null;
-            try { path = _agent.Store.ImportLegacy(); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.LogError(ex); }
-            if (path == null && !string.IsNullOrEmpty(remembered)) path = Path.Combine(_agent.Store.Folder, Path.GetFileName(remembered));
-            return File.Exists(path) ? path : null;
-        });
-        if (path != null) await OpenChatAsync(path);
+        await LoadChatsAsync();
+        if (_state.CurrentChat is { } id && _chats.Any(chat => chat.Path == id)) await OpenChatAsync(id);
         else RenderCurrentChat();
         ComposerDraft = _state.Draft ?? "";
     }, showSkeleton: true);
 
     async Task LoadChatsAsync()
     {
-        if (_loadingChats || _chatFiles != null && _nextChatFile >= _chatFiles.Length) return;
+        if (_loadingChats || _chatsLoaded || _server is not { Authenticated: true } server) return;
         _loadingChats = true;
-        bool appendNext = false;
         try
         {
-            var snapshot = _chatFiles;
-            int start = _nextChatFile;
-            var (files, next, page) = await Task.Run(() =>
-            {
-                var files = snapshot ?? _agent.Store.ListChatFiles();
-                int next = Math.Min(start + ChatPageSize, files.Length);
-                return (files, next, ChatStore.Summaries(files.Skip(start).Take(next - start)));
-            });
-            _chatFiles = files;
-            _nextChatFile = next;
-            var known = _chats.Select(chat => chat.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var added = page.Where(chat => File.Exists(chat.Path) && known.Add(chat.Path)).ToArray();
-            _chats.AddRange(added);
-            if (_renaming == null && added.Length > 0 && ChatList.Children is { Count: > 0 } children &&
-                children[children.Count - 1] is Grid { Tag: ChatSummary last } && last.Updated >= added[0].Updated)
-                AppendChatRows(added, GroupOf(last.Updated));
-            else if (added.Length > 0 || _chats.Count == 0) RenderChatList();
-            appendNext = added.Length == 0 && next < files.Length && AtChatListEnd();
+            var chats = await server.GetAsync("chats") as JsonArray ?? [];
+            if (server != _server) return;
+            _chats.Clear();
+            _chats.AddRange(chats.OfType<JsonObject>().Where(chat => Guid.TryParseExact(Str(chat["id"]), "D", out _))
+                .Select(chat => new ChatSummary(Str(chat["id"])!, Str(chat["title"]) ?? "",
+                    DateTimeOffset.TryParse(Str(chat["updated_at"] ?? chat["created_at"]), out var date) ? date.LocalDateTime : DateTime.Now)));
+            _chatsLoaded = true;
+            HideBanner("chat-list");
+            RenderChatList();
         }
-        catch (Exception ex) { App.LogError(ex); }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or OperationCanceledException)
+        {
+            if (server == _server)
+                ShowBanner("chat-list", Glyphs.Warning, Tr("Не удалось загрузить список чатов", "Could not load the chat list"),
+                    ex.Message, Tr("Повторить", "Retry"), () => _ = LoadChatsAsync(), true);
+        }
         finally { _loadingChats = false; }
-        if (appendNext) _ = Dispatcher.InvokeAsync(() => LoadChatsAsync(), DispatcherPriority.Background);
     }
-
     bool AtChatListEnd() => ChatListScroll.IsVisible && ChatListScroll.ScrollableHeight - ChatListScroll.VerticalOffset <= 100;
 
     void ChatListScroll_ScrollChanged(object sender, ScrollChangedEventArgs e)
@@ -210,15 +192,15 @@ public partial class MainWindow
         if (_agent != null && ReferenceEquals(e.OriginalSource, sender) && AtChatListEnd()) _ = LoadChatsAsync();
     }
 
-    void SyncChat(AgentRunner agent, bool touched)
+    void SyncChat(ServerConversation agent, bool touched)
     {
-        if (agent.ChatPath is { } path && agent.History.Count > 0)
+        if (agent.ChatPath is { } path)
         {
-            int index = _chats.FindIndex(c => PathHelper.SamePath(c.Path, path));
-            var updated = touched ? DateTime.Now : index >= 0 ? _chats[index].Updated
-                : File.Exists(path) ? File.GetLastWriteTime(path) : DateTime.Now;
+            int index = _chats.FindIndex(c => c.Path == path);
+            var updated = touched ? DateTime.Now : index >= 0 ? _chats[index].Updated : DateTime.Now;
             if (index >= 0) _chats.RemoveAt(index);
-            _chats.Add(new(path, agent.DisplayTitle, updated));
+            if (!agent.IsTemporary && agent.ParentChat == null && agent.History.Count > 0)
+                _chats.Add(new(path, agent.DisplayTitle, updated));
         }
         if (_agent == agent) UpdateChatTitle();
         RenderChatList();
@@ -227,7 +209,7 @@ public partial class MainWindow
     void UpdateChatTitle()
     {
         var text = _agent.IsTemporary ? Tr("Временный чат", "Temporary chat") :
-            _agent.History.Count > 0 ? _agent.DisplayTitle.ReplaceLineEndings(" ") : "";
+            _agent.ChatPath != null || _agent.History.Count > 0 ? _agent.DisplayTitle.ReplaceLineEndings(" ") : "";
         ChatTitleText.Text = text.Length == 0 ? Tr("Новый чат", "New chat") : text.Length > 80 ? text[..80] + "…" : text;
         ChatTitleText.ToolTip = text.Length > 40 ? (text.Length > 400 ? text[..400] + "…" : text) : null;
         ChatMenuButton.Visibility = VisibleIf(text.Length > 0 && _agent.ChatPath != null);
@@ -242,7 +224,7 @@ public partial class MainWindow
         menu.IsOpen = true;
     }
 
-    bool IsCurrent(string path) => _agent.ChatPath is { } current && PathHelper.SamePath(path, current);
+    bool IsCurrent(string path) => _agent.ChatPath is { } current && path == current;
 
     void RenderChatList()
     {
@@ -304,9 +286,16 @@ public partial class MainWindow
             content = new DockPanel { Children = { indicator, title } };
         }
         var row = new Grid { Tag = chat };
-        var delete = FileActions.Item(Tr("Удалить навсегда", "Delete permanently"), Glyphs.Delete, () => _ = DeleteChatAsync(chat), "Delete");
+        var delete = FileActions.Item(Tr("Удалить чат", "Delete chat"), Glyphs.Delete, () => _ = DeleteChatAsync(chat), "Delete");
         delete.Tag = "danger";
-        var menu = new ContextMenu { Items = { FileActions.Item(Tr("Переименовать", "Rename"), Glyphs.Rename, () => BeginRename(chat, row), "F2"), delete } };
+        var menu = new ContextMenu
+        {
+            Items =
+            {
+                FileActions.Item(Tr("Переименовать", "Rename"), Glyphs.Rename, () => BeginRename(chat, row), "F2"),
+                delete,
+            },
+        };
         var open = new Button
         {
             Style = Theme.Style("ChatItem"), Content = content,
@@ -364,28 +353,23 @@ public partial class MainWindow
     {
         var running = RunningChat(path);
         var agent = running ?? CreateAgent();
+        var server = _server;
         try
         {
             if (running == null) await agent.OpenAsync(path);
+            if (server != _server) return;
             HideBanner("chat");
+            SelectChat(agent);
+            _ = RestoreExtraTasksAsync(agent);
+            if (running == null && agent.HasActiveRun) _ = RunAgentAsync((chat, ct) => chat.ContinueAsync(ct), () => { });
+            else if (running == null) _ = RestoreSubagentsAsync(agent);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or OperationCanceledException)
         {
-            App.LogError(ex);
-            agent.NewChat();
-            if (ex is JsonException)
-            {
-                _chats.RemoveAll(c => PathHelper.SamePath(c.Path, path));
-                string? moved = null;
-                try { moved = Path.GetFileName(agent.Store.Quarantine(path)); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-                ShowToast(Tr("Чат повреждён и не открывается.", "This chat is damaged and cannot be opened.") + (moved != null ? Tr($" Файл отложен как {moved} в папке history.", $" The file was moved to {moved} in the history folder.") : ""), ToastKind.Error);
-            }
-            else ShowBanner("chat", Glyphs.Warning, Tr("Не удалось открыть чат", "Could not open chat"), ex.Message, Tr("Повторить", "Retry"), () => OpenChatFromUser(path), true);
+            if (server == _server)
+                ShowBanner("chat", Glyphs.Warning, Tr("Не удалось открыть чат", "Could not open chat"), ex.Message, Tr("Повторить", "Retry"), () => OpenChatFromUser(path), true);
         }
-        SelectChat(agent);
     }
-
     void NewChat_Click(object s, RoutedEventArgs e) => StartNewChat();
 
     void StartNewChat()
@@ -407,14 +391,13 @@ public partial class MainWindow
             ShowToast(Tr("Агент работает в этом чате. Откройте чат и остановите задачу перед удалением.", "The agent is running in this chat. Open it and stop the task before deleting the chat."), ToastKind.Warning);
             return;
         }
-        var store = _agent.Store;
-        try { await Task.Run(() => store.DeleteForever(chat.Path)); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        try { await _server!.DeleteAsync("chats/" + chat.Path); }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException)
         {
             ShowToast(Tr("Не удалось удалить чат: ", "Could not delete chat: ") + ex.Message, ToastKind.Error);
             return;
         }
-        _chats.RemoveAll(c => PathHelper.SamePath(c.Path, chat.Path));
+        _chats.RemoveAll(c => c.Path == chat.Path);
         _chatErrors.Remove(chat.Path);
         _chatDrafts.Remove(chat.Path);
         if (IsCurrent(chat.Path))
@@ -464,7 +447,7 @@ public partial class MainWindow
         box.SelectAll();
     }
 
-    Grid? ChatRowOf(string path) => ChatList.Children.OfType<Grid>().FirstOrDefault(r => r.Tag is ChatSummary c && PathHelper.SamePath(c.Path, path));
+    Grid? ChatRowOf(string path) => ChatList.Children.OfType<Grid>().FirstOrDefault(r => r.Tag is ChatSummary c && c.Path == path);
 
     void FocusChatRow(string path) => (ChatRowOf(path)?.Children[0] as Button)?.Focus();
 
@@ -473,14 +456,14 @@ public partial class MainWindow
         try
         {
             if ((IsCurrent(chat.Path) ? _agent : RunningChat(chat.Path)) is { } agent) await agent.RenameAsync(title);
-            else await Task.Run(() => _agent.Store.Rename(chat.Path, title));
+            else await _server!.PatchAsync("chats/" + chat.Path, new { title });
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or OperationCanceledException)
         {
             ShowToast(Tr("Не удалось переименовать чат: ", "Could not rename chat: ") + ex.Message, ToastKind.Error);
             return;
         }
-        int index = _chats.FindIndex(c => PathHelper.SamePath(c.Path, chat.Path));
+        int index = _chats.FindIndex(c => c.Path == chat.Path);
         if (index >= 0) _chats[index] = _chats[index] with { Title = title };
         SyncChat(_agent, touched: false);
     }

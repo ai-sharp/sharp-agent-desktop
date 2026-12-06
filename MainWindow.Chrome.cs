@@ -77,7 +77,11 @@ public partial class MainWindow
     void Window_Activated(object? s, EventArgs e)
     {
         if (Taskbar.ProgressState == TaskbarItemProgressState.Error) SetTaskbar(TaskbarItemProgressState.None);
-        if (_config != null) _ = RefreshGitBranchAsync();
+        if (_authorization == null && _server?.Authenticated == true && !ChatFileBusy)
+        {
+            _chatsLoaded = false;
+            _ = LoadChatsAsync();
+        }
     }
 
     void Window_StateChanged(object? s, EventArgs e)
@@ -126,7 +130,7 @@ public partial class MainWindow
         ConfirmLabel.Visibility = VisibleIf(row >= 558);
         FolderText.MaxWidth = Math.Clamp(folderRoom, 0, 240);
         FolderText.Visibility = VisibleIf(folderRoom >= 40);
-        double room = RootGrid.ActualWidth - 250 - (SubagentsOpenButton?.Visibility == Visibility.Visible ? 140 : 0);
+        double room = RootGrid.ActualWidth - 250;
         ChatTitleText.MaxWidth = Math.Max(0, room);
         ChatTitleText.Visibility = VisibleIf(room >= 60);
     }

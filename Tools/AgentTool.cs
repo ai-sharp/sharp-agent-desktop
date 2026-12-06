@@ -27,17 +27,13 @@ public sealed class ToolContext
     public string? SandboxRoot { get; set; }
     public string? InstallationFolder { get => _installationFolder; set => _installationFolder = value != null ? FinalPath(value) : null; }
     public bool ComputerUse { get; set; }
-    internal ChatFileAccess FileAccess { get; } = new();
+    internal CancellationToken? ComputerRun { get; set; }
+    internal ChatFileAccess FileAccess { get; init; } = new();
     internal SnapshotStore Snapshots { get; } = new();
-    internal ProjectWatcher ProjectWatcher { get; } = new();
     public Func<string, string, CancellationToken, Task<byte[]>>? GenerateImage { get; set; }
-    public Action<string>? OpenUrl { get; set; }
-    public Func<IntPtr>? BrowserWindow { get; set; }
-    internal Func<string?, string?, string?, CancellationToken, Task<BrowserTools.Snapshot>>? ReadBrowser { get; set; }
     internal HttpClient? ResearchClient { get; init; }
-    public string TempFolder => AppFolder != null ? App("temp") : Path.GetTempPath();
-    public string? PluginsFolder => AppFolder != null ? App("plugins") : null;
-    internal string CodeIndexFolder => App(@"cache\code-index");
+    public string TempFolder => AppFolder == null ? Path.GetTempPath()
+        : SamePath(AppFolder, FinalPath(AppPaths.AppFolder)) ? AppPaths.TempFolder : App("temp");
     internal string DatabaseFolder => App("database");
 
     string App(string name) => Path.Combine(AppFolder!, name);
@@ -84,17 +80,22 @@ public sealed class ToolContext
                 "читать или копировать их агенту нельзя.");
     }
 
-    public void GuardAppFiles(string fullPath)
+    public void GuardAppFiles(string fullPath) => GuardAppFiles(fullPath, protectContainers: true);
+
+    internal void GuardAppFiles(string fullPath, bool protectContainers)
     {
         if (AppFolder == null) return;
         fullPath = FinalPath(fullPath);
-        if (DataFolders.Any(folder => HoldsAppFiles(folder, fullPath)) ||
-            InstallationFolder is { } install && (IsInside(fullPath, install) || IsInside(install, fullPath)) ||
-            IsInside(FinalPath(AppPaths.InstalledModePath), fullPath) || IsInside(FinalPath(AppPaths.PortableModePath), fullPath) ||
+        if (DataFolders.Any(folder => HoldsAppFiles(folder, fullPath, protectContainers)) ||
+            IsInside(fullPath, FinalPath(AppPaths.TempFolder)) ||
+            !protectContainers && IsInside(fullPath, AppFolder) ||
+            InstallationFolder is { } install && (IsInside(fullPath, install) || protectContainers && IsInside(install, fullPath)) ||
+            AppFile(AppPaths.InstalledModePath) || AppFile(AppPaths.PortableModePath) ||
             IsInside(fullPath, FinalPath(Path.Combine(AppContext.BaseDirectory, "plugins"))) ||
             Environment.ProcessPath != null && SamePath(fullPath, FinalPath(Environment.ProcessPath)))
             throw new ToolException("Это служебные файлы самой программы Sharp Agent (.env, auth, history, temp, plugins, state.json, exe " +
                 "или папка программы целиком) — изменять, перемещать и удалять их агенту нельзя.");
+        bool AppFile(string path) => SamePath(fullPath, FinalPath(path)) || protectContainers && IsInside(FinalPath(path), fullPath);
     }
 
     internal void GuardWrite(string fullPath)
@@ -103,12 +104,13 @@ public sealed class ToolContext
         FileAccess.Reserve(fullPath);
     }
 
-    static bool HoldsAppFiles(string folder, string path) =>
+    static bool HoldsAppFiles(string folder, string path, bool protectContainers) =>
         new[] { ".env", ".env.tmp", "state.json", "errors.log" }.Any(name => SamePath(path, Path.Combine(folder, name))) ||
         new[] { "auth", "history", "temp" }.Any(name => IsInside(path, Path.Combine(folder, name))) ||
         Path.GetFileName(folder).Equals("data", StringComparison.OrdinalIgnoreCase) &&
             new[] { "cache", "logs", "checkpoints", "database", "scripts", "models", "updates" }.Any(name => IsInside(path, Path.Combine(folder, name))) ||
-        FinalPath(Path.Combine(folder, "plugins")) is var plugins && (IsInside(path, plugins) || IsInside(plugins, path)) || IsInside(folder, path);
+        FinalPath(Path.Combine(folder, "plugins")) is var plugins && (IsInside(path, plugins) || protectContainers && IsInside(plugins, path)) ||
+        protectContainers && IsInside(folder, path);
 }
 
 public sealed class AgentTool
@@ -126,7 +128,6 @@ public sealed class AgentTool
 public sealed class ToolArgs(JsonObject obj)
 {
     internal IReadOnlyList<ToolImage> Images { get; set; } = [];
-    internal bool BrowserAllowed { get; init; }
     internal (SemaphoreSlim Gate, Func<string, Task<bool>> Prompt)? RetryBusyDocument { get; init; }
     internal async Task<T> WithDocumentRetryAsync<T>(Func<Task<T>> operation, CancellationToken ct)
     {
@@ -152,6 +153,7 @@ public sealed class ToolArgs(JsonObject obj)
     }
     internal PatchTool.Change[]? PatchChanges { get; set; }
     internal string? CompletedCommand { get; set; }
+    internal JsonArray? CommandResults { get; set; }
     internal string? ConfirmedRevision { get; set; }
     internal JsonArray Array(string name) => obj[name] as JsonArray ?? [];
     public string Required(string name, bool allowEmpty = false) =>

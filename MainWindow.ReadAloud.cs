@@ -31,7 +31,7 @@ public partial class MainWindow
     static (VoiceRecognitionMode Value, string Label)[] VoiceInputModes() =>
         [(VoiceRecognitionMode.Auto, Tr("Авто (GigaAM)", "Auto (GigaAM)")), (VoiceRecognitionMode.Russian, Tr("Русский", "Russian")),
             (VoiceRecognitionMode.English, Tr("Английский", "English")),
-            (VoiceRecognitionMode.Groq, Tr("API-ключ Groq", "Groq API key"))];
+            (VoiceRecognitionMode.Groq, Tr("Сервер", "Server"))];
 
     static (string Value, string Label)[] RussianVoiceChoices() => RussianVoices.Select(voice =>
         (voice.Value, Tr(voice.Label, voice.Value == "denis" ? "Denis (Piper)" : CultureInfo.InvariantCulture.TextInfo.ToTitleCase(voice.Value)))).ToArray();
@@ -76,11 +76,12 @@ public partial class MainWindow
             ShowToast(Tr("Скачайте голосовой пакет для выбранных голосов.", "Download the voice package for the selected voices."), ToastKind.Info);
             return;
         }
-        PlayLocalVoice([("Привет! Вот как звучит голос агента.", ReplyLanguage.Russian),
+        var preview = LocalVoice.FeminineRussianVoice(_settingsRussianVoice) ? "Привет! Я готова помочь." : "Привет! Я готов помочь.";
+        PlayLocalVoice([(preview, ReplyLanguage.Russian),
             ("Hello! This is how the agent sounds.", ReplyLanguage.English)], _settingsVoiceSpeed, _settingsRussianVoice, _settingsEnglishVoice, PreviewVoiceButton);
     }
 
-    Button ReadAloudButton(RichTextBox answer)
+    Button ReadAloudButton(RichTextBox answer, string markdown)
     {
         if (_readAloudStyle == null)
         {
@@ -102,8 +103,8 @@ public partial class MainWindow
             var text = string.Join("\n", answer.Document.Blocks.Where(block => block is not BlockUIContainer { Child: CodeBlockView })
                 .Select(block => new TextRange(block.ContentStart, block.ContentEnd).Text));
             text = Regex.Replace(text, @"[\uE000-\uF8FF\uFFFC]", "").Trim();
-            if (text.Length == 0) return;
-            PlayLocalVoice([(text, _agent.ReplyLanguageFor(text))], _state.VoiceSpeed, _state.RussianVoice, _state.EnglishVoice, button);
+            if (text.Length != 0)
+                PlayLocalVoice([(text, _agent.ReplyLanguageFor(markdown))], _state.VoiceSpeed, _state.RussianVoice, _state.EnglishVoice, button);
         };
         return button;
     }
@@ -151,6 +152,23 @@ public partial class MainWindow
         var stop = _localPlaybackStop = new();
         SetReadingButton(button, loading: true);
         _localPlayback = PlayLocalVoiceAsync(_localPlayback, stop, phrases, speed, russianVoice, englishVoice, button);
+    }
+
+    async Task<string> SpokenAnswerAsync(string markdown, CancellationToken ct)
+    {
+        if (_server is { } server && (markdown.Length >= 450 ||
+            Regex.IsMatch(markdown, @"(?m)^ {0,3}(?:`{3,}|~{3,})|^\s*\|?.+\|.*\r?\n[ :|\-]*-[ :|\-]*$"))
+            && VoiceDetail(markdown) is { } safe)
+        {
+            var adapted = await server.AdaptVoiceTextAsync(safe, spoken: true, ct);
+            if (!string.IsNullOrWhiteSpace(adapted)) return adapted;
+        }
+        var plain = Regex.Replace(markdown, @"(?ms)^ {0,3}(?:`{3,}|~{3,}).*?(?:^ {0,3}(?:`{3,}|~{3,})[^\n]*|\z)", "");
+        plain = Regex.Replace(plain, @"(?m)^\s*\|?[ :|\-]+\|\s*$|^ {0,3}(?:#{1,6}|[-*+]) +", "");
+        plain = Regex.Replace(plain, @"!?\[([^\]]+)\]\([^\n)]*\)", "$1");
+        plain = plain.Replace("`", "").Replace("**", "").Replace('|', ' ').Trim();
+        return plain.Any(char.IsLetterOrDigit) ? plain :
+            _agent.ReplyLanguageFor(markdown) == ReplyLanguage.Russian ? "Полный ответ в чате." : "The full answer is in the chat.";
     }
 
     void WarmReadAloud(string? text = null)

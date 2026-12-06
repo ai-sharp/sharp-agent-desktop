@@ -39,7 +39,7 @@ public sealed record Attachment(string Path, AttachmentKind Kind, long Size)
     public JsonObject ToJson() => new() { ["path"] = Path, ["kind"] = Kind.ToString().ToLowerInvariant(), ["size"] = Size };
 
     public static List<Attachment> ListFrom(JsonObject message) =>
-        message[AgentRunner.AttachmentsField] is JsonArray array ? [.. array.Select(FromJson).OfType<Attachment>()] : [];
+        message[ChatPresentation.AttachmentsField] is JsonArray array ? [.. array.Select(FromJson).OfType<Attachment>()] : [];
 
     static Attachment? FromJson(JsonNode? node) =>
         node is JsonObject obj && JsonUtil.Str(obj["path"]) is { } path && !string.IsNullOrWhiteSpace(path)

@@ -17,7 +17,7 @@ sealed class ScreenStateCache
         if (before is not { } old || old.Window != window || old.Process != process ||
             !string.Equals(filter, old.Filter, StringComparison.OrdinalIgnoreCase)) return "";
         var gone = old.Elements.Where(item => item.Value > current.GetValueOrDefault(item.Key)).Take(8)
-            .Select(item => AgentRunner.Clip(item.Key, 160)).ToArray();
+            .Select(item => ChatPresentation.Clip(item.Key, 160)).ToArray();
         return gone.Length == 0 ? "" : "\nБольше нет в дереве окна: " + string.Join("; ", gone) + ".";
     }
 

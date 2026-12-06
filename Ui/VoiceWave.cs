@@ -62,7 +62,8 @@ public sealed class VoiceWave : FrameworkElement
         double left = Centered ? space / 2 : space;
         long hop = _hops is { IsEnabled: true } && !(bool)GetValue(Shimmer.MotionSuspendedProperty)
             ? (Environment.TickCount64 - _hopStart) % (TalkBars * HopMs + PauseMs) : -1;
-        var foreground = IsThinking ? Theme.Get("TextMuted") : Centered ? Theme.Get("VoiceOrbFg") : Theme.TextSoft;
+        var foreground = Centered ? Theme.Get(IsThinking ? "VoiceOrbThinkingFg" : "VoiceOrbFg")
+            : IsThinking ? Theme.Get("TextMuted") : Theme.TextSoft;
         for (int i = 0; i < bars; i++)
         {
             int index = _levels.Count - bars + i;

@@ -136,7 +136,7 @@ static partial class ChangedCoverage
             {
                 var name = Path.GetFileName(child);
                 bool report = name.Equals("testresults", StringComparison.OrdinalIgnoreCase) || name.Equals("coverage", StringComparison.OrdinalIgnoreCase);
-                if (report || ProjectSourceIndex.Trackable(Path.GetRelativePath(root, child)))
+                if (report || ProjectFiles.Trackable(Path.GetRelativePath(root, child)))
                     dirs.Enqueue((child, entry.Depth + 1, entry.Reports || report));
             }
         }

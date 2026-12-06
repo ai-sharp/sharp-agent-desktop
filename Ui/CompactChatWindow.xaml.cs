@@ -4,16 +4,24 @@ namespace SharpAgent.Ui;
 
 public partial class CompactChatWindow : Window
 {
-    readonly Func<string, DateTimeOffset?, StackPanel> _answerView;
+    readonly Func<string, DateTimeOffset?, ServerConversation.LocalReplySource?, StackPanel> _answerView;
+    readonly Func<string, FrameworkElement> _draftView;
     JsonObject[] _shown = [];
     double? _anchorBottom;
 
     internal event Action? DraftChanged, Send, ActivateAction, Stop, EndTalk, ChooseFiles, DismissToast;
 
-    internal CompactChatWindow(Func<string, DateTimeOffset?, StackPanel> answerView)
+    internal CompactChatWindow(Func<string, DateTimeOffset?, ServerConversation.LocalReplySource?, StackPanel> answerView,
+        Func<string, FrameworkElement> draftView)
     {
         _answerView = answerView;
+        _draftView = draftView;
         InitializeComponent();
+        TalkControls.MouseEnter += (_, _) => UpdateTalkAudioControls();
+        TalkControls.MouseLeave += (_, _) => UpdateTalkAudioControls();
+        TalkControls.IsMouseCaptureWithinChanged += (_, _) => UpdateTalkAudioControls();
+        TalkControls.IsKeyboardFocusWithinChanged += (_, _) => UpdateTalkAudioControls();
+        TalkControls.IsVisibleChanged += (_, _) => UpdateTalkAudioControls();
         AddHandler(Mouse.QueryCursorEvent, new QueryCursorEventHandler((_, e) =>
         {
             if (e.Cursor == Cursors.IBeam) e.Cursor = Cursors.Arrow;
@@ -82,9 +90,31 @@ public partial class CompactChatWindow : Window
     {
         SyncAction(ActionButton, action);
         SyncAction(StopActionButton, stop);
-        TalkPanel.Visibility = talking ? Visibility.Visible : Visibility.Collapsed;
+        TalkControls.Visibility = talking ? Visibility.Visible : Visibility.Collapsed;
         ShimmerStatus();
         UpdateTranscript(scroll: StopActionButton.Visibility == Visibility.Visible);
+    }
+
+    void UpdateTalkAudioControls()
+    {
+        bool open = TalkControls.IsVisible && (TalkControls.IsMouseOver || TalkControls.IsMouseCaptureWithin ||
+            TalkControls.IsKeyboardFocusWithin && InputManager.Current.MostRecentInputDevice is KeyboardDevice);
+        if (TalkAudioControls.IsHitTestVisible == open) return;
+        TalkAudioControls.IsHitTestVisible = open;
+        double start = TalkAudioControls.Opacity, target = open ? 1 : 0;
+        TalkAudioControls.BeginAnimation(OpacityProperty, null);
+        TalkAudioControls.Opacity = target;
+        if (open || !Theme.AnimationsEnabled || !TalkControls.IsVisible || start == target)
+        {
+            TalkAudioControls.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
+        var fade = new DoubleAnimation(start, target, TimeSpan.FromMilliseconds(120)) { FillBehavior = FillBehavior.Stop };
+        fade.Completed += (_, _) =>
+        {
+            if (!TalkAudioControls.IsHitTestVisible) TalkAudioControls.Visibility = Visibility.Collapsed;
+        };
+        TalkAudioControls.BeginAnimation(OpacityProperty, fade);
     }
 
     static void SyncAction(Button target, Button source)
@@ -118,8 +148,9 @@ public partial class CompactChatWindow : Window
         _shown = messages;
         Transcript.Children.Clear();
         foreach (var message in messages)
-            if (AgentRunner.Role(message) == "assistant")
-                Transcript.Children.Add(_answerView(AgentRunner.ExtractText(message["content"])!.Trim(), AgentRunner.SentAtOf(message)));
+            if (ChatPresentation.Role(message) == "assistant")
+                Transcript.Children.Add(_answerView(ChatPresentation.ExtractText(message["content"])!.Trim(), ChatPresentation.SentAtOf(message),
+                    ServerConversation.SavedLocalSource(message)));
             else
             {
                 Transcript.Children.Add(new Border
@@ -127,7 +158,7 @@ public partial class CompactChatWindow : Window
                     CornerRadius = new(14), HorizontalAlignment = HorizontalAlignment.Right, Margin = new(24, 6, 2, 4), Padding = new(12, 6, 12, 6),
                     Child = new TextBlock { Text = UserText(message), TextWrapping = TextWrapping.Wrap }.Paint(ForegroundProperty, "UserBubbleText"),
                 }.Paint(BackgroundProperty, "UserBubble"));
-                if (AgentRunner.FromVoice(message)) Transcript.Children.Add(new TextBlock
+                if (ChatPresentation.FromVoice(message)) Transcript.Children.Add(new TextBlock
                 {
                     Text = Tr("Голос", "Voice"), Style = Theme.Style("VoiceTaskLabel"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 0, 2, 0),
                 });
@@ -137,14 +168,14 @@ public partial class CompactChatWindow : Window
 
     static string UserText(JsonObject message)
     {
-        var text = AgentRunner.ExtractText(message["content"]) ?? "";
+        var text = ChatPresentation.ExtractText(message["content"]) ?? "";
         var files = Attachment.ListFrom(message);
         return files.Count == 0 ? text : (text.Length == 0 ? "" : text + "\n") + string.Join(", ", files.Select(file => file.Name));
     }
 
     internal void ShowDraft(string? text)
     {
-        StreamText.Text = text ?? "";
+        StreamText.Content = string.IsNullOrWhiteSpace(text) ? null : _draftView(text.TrimStart());
         StreamText.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         UpdateTranscript(scroll: !string.IsNullOrEmpty(text));
     }
@@ -244,7 +275,7 @@ public partial class CompactChatWindow : Window
             return;
         }
         if (e.Key != Key.Escape) return;
-        if (TalkPanel.Visibility == Visibility.Visible) EndTalk?.Invoke();
+        if (TalkControls.Visibility == Visibility.Visible) EndTalk?.Invoke();
         else if (StopActionButton.IsVisible) Stop?.Invoke();
         else return;
         e.Handled = true;

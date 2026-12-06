@@ -4,7 +4,7 @@
         <ui:PillRadiusConverter x:Key="PillRadius"/>
 
         <SolidColorBrush x:Key="Bg" Color="#181818"/>
-        <Color x:Key="ComputerBlue">#2780FF</Color>
+        <Color x:Key="ComputerBlue">#000000</Color>
         <SolidColorBrush x:Key="ChromeBg" Color="#202020"/>
         <SolidColorBrush x:Key="Surface" Color="#222222"/>
         <SolidColorBrush x:Key="CompactTranscriptBg" Color="#222222"/>
@@ -35,10 +35,10 @@
         <SolidColorBrush x:Key="TextDim" Color="#A6A6A6"/>
         <SolidColorBrush x:Key="TextMuted" Color="#8A8A8A"/>
         <SolidColorBrush x:Key="TextFaint" Color="#666666"/>
-        <SolidColorBrush x:Key="Accent" Color="#2A64C3"/>
-        <SolidColorBrush x:Key="OnAccent" Color="#FFFFFF"/>
-        <SolidColorBrush x:Key="AccentText" Color="#3881F5"/>
-        <SolidColorBrush x:Key="UserBubble" Color="#173D77"/>
+        <SolidColorBrush x:Key="Accent" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="OnAccent" Color="#101012"/>
+        <SolidColorBrush x:Key="AccentText" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="UserBubble" Color="#777777"/>
         <SolidColorBrush x:Key="UserBubbleText" Color="#FFFFFF"/>
         <SolidColorBrush x:Key="PrimaryBg" Color="#FFFFFF"/>
         <SolidColorBrush x:Key="PrimaryFg" Color="#181818"/>
@@ -91,13 +91,13 @@
             <Setter Property="Control.Template" Value="{StaticResource FocusPillTemplate}"/>
         </Style>
         <ControlTemplate x:Key="FocusRectTemplate">
-            <Border Margin="-3" BorderBrush="{DynamicResource AccentText}" BorderThickness="2" CornerRadius="11" SnapsToDevicePixels="True"/>
+            <Border Margin="-3" BorderBrush="{DynamicResource AccentText}" BorderThickness="2" CornerRadius="6" SnapsToDevicePixels="True"/>
         </ControlTemplate>
         <Style x:Key="FocusRect">
             <Setter Property="Control.Template" Value="{StaticResource FocusRectTemplate}"/>
         </Style>
         <ControlTemplate x:Key="FocusInnerTemplate">
-            <Border Margin="1" BorderBrush="{DynamicResource AccentText}" BorderThickness="2" CornerRadius="7" SnapsToDevicePixels="True"/>
+            <Border Margin="1" BorderBrush="{DynamicResource AccentText}" BorderThickness="2" CornerRadius="6" SnapsToDevicePixels="True"/>
         </ControlTemplate>
         <Style x:Key="FocusInner">
             <Setter Property="Control.Template" Value="{StaticResource FocusInnerTemplate}"/>
@@ -133,7 +133,7 @@
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Border.CornerRadius" Value="8"/>
+            <Setter Property="Border.CornerRadius" Value="6"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRect}"/>
             <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
@@ -196,8 +196,8 @@
 
         <Style x:Key="PillButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
             <Setter Property="Background" Value="{DynamicResource ControlBg}"/>
-            <Setter Property="Border.CornerRadius" Value="15"/>
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusPill}"/>
+            <Setter Property="Border.CornerRadius" Value="6"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRect}"/>
         </Style>
 
         <Style x:Key="IconButton" TargetType="Button" BasedOn="{StaticResource BoxBase}">
@@ -251,12 +251,14 @@
         </Style>
 
         <ControlTemplate x:Key="ToggleSwitchTemplate" TargetType="ToggleButton">
-            <Border x:Name="Rail" Background="{DynamicResource TrackStrong}" CornerRadius="10">
-                <Ellipse x:Name="Knob" Width="14" Height="14" Margin="3,0" Fill="White" HorizontalAlignment="Left"/>
+            <Border x:Name="Rail" Background="{DynamicResource TrackStrong}" BorderBrush="{DynamicResource TextMuted}" BorderThickness="1" CornerRadius="10">
+                <Ellipse x:Name="Knob" Width="12" Height="12" Margin="3,0" Fill="{DynamicResource PrimaryFg}" HorizontalAlignment="Left"/>
             </Border>
             <ControlTemplate.Triggers>
                 <Trigger Property="IsChecked" Value="True">
                     <Setter TargetName="Rail" Property="Background" Value="{DynamicResource Accent}"/>
+                    <Setter TargetName="Rail" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                    <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource OnAccent}"/>
                     <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
                 </Trigger>
                 <Trigger Property="IsEnabled" Value="False">
@@ -337,7 +339,8 @@
             </Style.Triggers>
         </Style>
 
-        <Style x:Key="SendButton" TargetType="Button" BasedOn="{StaticResource RoundBase}">
+        <Style x:Key="SendButton" TargetType="Button" BasedOn="{StaticResource BoxBase}">
+            <Setter Property="Border.CornerRadius" Value="6"/>
             <Setter Property="Background" Value="{DynamicResource Accent}"/>
             <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/>
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
@@ -361,7 +364,13 @@
             </Style.Triggers>
         </Style>
 
-        <Style x:Key="FloatButton" TargetType="Button" BasedOn="{StaticResource RoundBase}">
+        <Style x:Key="InputActionButton" TargetType="Button" BasedOn="{StaticResource SendButton}">
+            <Setter Property="Border.CornerRadius" Value="6"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRect}"/>
+        </Style>
+
+        <Style x:Key="FloatButton" TargetType="Button" BasedOn="{StaticResource BoxBase}">
+            <Setter Property="Border.CornerRadius" Value="6"/>
             <Setter Property="Background" Value="{DynamicResource Raised}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource Track}"/>
             <Setter Property="BorderThickness" Value="1"/>
@@ -398,7 +407,7 @@
             <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Foreground" Value="{DynamicResource TextSoft}"/>
-            <Setter Property="Border.CornerRadius" Value="8"/>
+            <Setter Property="Border.CornerRadius" Value="6"/>
             <Setter Property="FontSize" Value="14"/>
             <Setter Property="Padding" Value="12,8"/>
             <Setter Property="HorizontalContentAlignment" Value="Left"/>
@@ -426,7 +435,7 @@
         <Style x:Key="FileCard" TargetType="Button" BasedOn="{StaticResource RowButton}">
             <Setter Property="Background" Value="{DynamicResource BlockBg}"/>
             <Setter Property="Foreground" Value="{DynamicResource Text}"/>
-            <Setter Property="Border.CornerRadius" Value="12"/>
+            <Setter Property="Border.CornerRadius" Value="6"/>
             <Setter Property="Padding" Value="12"/>
             <Setter Property="Margin" Value="0,0,0,8"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -491,7 +500,7 @@
         </Style>
 
         <ControlTemplate x:Key="MenuItemTemplate" TargetType="MenuItem">
-            <Border x:Name="Bd" Background="Transparent" CornerRadius="8" Padding="8,0" MinHeight="28" MinWidth="180" SnapsToDevicePixels="True">
+            <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="8,0" MinHeight="28" MinWidth="180" SnapsToDevicePixels="True">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" SharedSizeGroup="MenuIcon"/>
@@ -622,10 +631,10 @@
 
         <ControlTemplate x:Key="FieldTemplate" TargetType="Control">
             <Grid>
-                <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8">
+                <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6">
                     <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
                 </Border>
-                <Border x:Name="Ring" BorderBrush="{DynamicResource AccentText}" BorderThickness="2" CornerRadius="8" Visibility="Collapsed" IsHitTestVisible="False"/>
+                <Border x:Name="Ring" BorderBrush="{DynamicResource AccentText}" BorderThickness="2" CornerRadius="6" Visibility="Collapsed" IsHitTestVisible="False"/>
             </Grid>
             <ControlTemplate.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
@@ -849,8 +858,9 @@
         </Style>
 
         <!-- As in menus, the shadow sits on its own layer so the text stays sharp -->
-        <SolidColorBrush x:Key="VoiceOrbBg" Color="#101010"/>
-        <SolidColorBrush x:Key="VoiceOrbFg" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="VoiceOrbBg" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="VoiceOrbFg" Color="#101010"/>
+        <SolidColorBrush x:Key="VoiceOrbThinkingFg" Color="#686868"/>
         <DataTemplate x:Key="TalkStartIcon">
             <Path Data="M1,5 V8 M4,3 V10 M7,1 V12 M10,4 V9 M13,5 V8"
                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>

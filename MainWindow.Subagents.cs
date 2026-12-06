@@ -22,6 +22,12 @@ public partial class MainWindow
     SubagentRow? _selectedSubagent;
     bool _subagentsExpanded;
 
+    async Task RestoreSubagentsAsync(ServerConversation agent)
+    {
+        try { await agent.ReplaySubagentsAsync(update => { if (_agent == agent && CurrentRun == null) OnSubagentChanged(update); }); }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or OperationCanceledException) { App.LogError(ex); }
+    }
+
     void OnSubagentChanged(SubagentUpdate update)
     {
         if (!_subagentRows.TryGetValue(update.Id, out var row))
@@ -30,7 +36,6 @@ public partial class MainWindow
             SubagentList.Children.Add(SubagentListRow(row));
             SubagentsOpenButton.Content = Tr($"Субагенты · {_subagentRows.Count}", $"Subagents · {_subagentRows.Count}");
             SubagentsOpenButton.Visibility = Visibility.Visible;
-            UpdateLayoutWidths();
         }
         row.State = update;
         UpdateSubagentStatus(row);
@@ -136,9 +141,7 @@ public partial class MainWindow
     {
         var state = row.State;
         SubagentTitleText.Text = state.Title;
-        var model = state.Model == null ? "" : _modelNames.GetValueOrDefault(state.Provider)?.GetValueOrDefault(state.Model) ?? state.Model;
-        SubagentModelText.Text = state.Effort is { } key && EffortNames.TryGetValue(key, out var effort) && model.Length > 0
-            ? model + " · " + Tr(effort.Russian, effort.English) : model;
+        SubagentModelText.Text = state.Model ?? "";
         SubagentTitleText.ToolTip = row.Status.Text;
     }
 
@@ -165,7 +168,6 @@ public partial class MainWindow
             CloseSubagents();
             return;
         }
-        HideBrowser();
         SubagentsWorkspace.Visibility = Visibility.Visible;
         UpdateSubagentsLayout();
         ApplyPreviewLayout();
@@ -213,6 +215,5 @@ public partial class MainWindow
         _subagentRows.Clear();
         SubagentList.Children.Clear();
         SubagentsOpenButton.Visibility = Visibility.Collapsed;
-        UpdateLayoutWidths();
     }
 }

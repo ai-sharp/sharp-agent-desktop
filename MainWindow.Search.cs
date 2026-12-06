@@ -93,7 +93,8 @@ public partial class MainWindow
             WorkingDirectory = _toolContext.WorkingDirectory, AppFolder = _toolContext.AppFolder,
             InstallationFolder = _toolContext.InstallationFolder, SandboxRoot = _toolContext.SandboxRoot,
         };
-        var store = _agent.Store;
+        var chats = _chats.ToArray();
+        var server = _server!;
         SearchHint.Visibility = VisibleIf(SearchBox.Text.Length == 0);
         SearchStatus.Text = Tr("Ищу…", "Searching…");
         SearchStatus.Visibility = Visibility.Visible;
@@ -102,7 +103,7 @@ public partial class MainWindow
         try
         {
             if (!immediate) await Task.Delay(220, ct);
-            var (matches, limited) = await Task.Run(() => AppSearch.Find(context, store, query, area, ct), ct);
+            var (matches, limited) = await Task.Run(() => AppSearch.FindAsync(context, server, chats, query, area, ct), ct);
             if (ct.IsCancellationRequested || !IsShown(SearchLayer)) return;
             var view = CollectionViewSource.GetDefaultView(matches);
             view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(SearchMatch.Group)));
@@ -115,7 +116,7 @@ public partial class MainWindow
             SearchLimitHint.Visibility = VisibleIf(limited);
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ToolException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ToolException or ApiException or HttpRequestException or JsonException)
         {
             if (ct.IsCancellationRequested) return;
             SearchStatus.Text = Tr("Не удалось выполнить поиск. ", "Search could not finish. ") + ex.Message;
@@ -167,7 +168,7 @@ public partial class MainWindow
         if (!IsCurrent(match.Path) || match.Query.Length == 0) return;
         var history = _agent.History;
         bool Matches(int at) => at >= 0 && at < history.Count && JsonUtil.Str(history[at]["role"]) is "user" or "assistant" &&
-            (AgentRunner.ExtractText(history[at]["content"]) ?? "").Contains(match.Query, StringComparison.OrdinalIgnoreCase);
+            (ChatPresentation.ExtractText(history[at]["content"]) ?? "").Contains(match.Query, StringComparison.OrdinalIgnoreCase);
         int index = Matches(match.MessageIndex) ? match.MessageIndex : Enumerable.Range(0, history.Count).FirstOrDefault(Matches, -1);
         if (index < 0) return;
         StopChatMotion();
@@ -241,7 +242,7 @@ public partial class MainWindow
         {
             _changingHistory = false;
             _autoScroll = false;
-            UpdateScrollDownButton();
+            UpdateScrollOverlays();
         }
     }
 

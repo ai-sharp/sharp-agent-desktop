@@ -115,7 +115,7 @@ static class ComputerInventory
                     }
                 }
                 catch (Exception ex) when (ex is SecurityException or IOException or UnauthorizedAccessException) { registryComplete = false; }
-        bool startComplete = ReadStartApps(name => Add(name, null), ct);
+        bool startComplete = ReadStartApps((name, _) => Add(name, null), ct);
         var result = new StringBuilder($"Приложения Windows ({apps.Count}):\n");
         foreach (var (name, versions) in apps)
             result.AppendLine(name + (versions.Count > 0 ? " · " + string.Join(", ", versions) : ""));
@@ -132,7 +132,46 @@ static class ComputerInventory
         }
     }
 
-    static bool ReadStartApps(Action<string> add, CancellationToken ct)
+    internal sealed record StartApp(string Target, string Arguments = "", bool Packaged = false, string? WorkingDirectory = null);
+
+    internal static StartApp ReadShortcut(string path)
+    {
+        object? shell = null, link = null;
+        try
+        {
+            if (Type.GetTypeFromProgID("WScript.Shell") is { } type && (shell = Activator.CreateInstance(type)) != null &&
+                (link = ((dynamic)shell).CreateShortcut(path)) != null && ((dynamic)link).TargetPath is string target && Path.IsPathFullyQualified(target))
+                return new(target, (string)((dynamic)link).Arguments, WorkingDirectory: (string)((dynamic)link).WorkingDirectory);
+        }
+        catch (Exception ex) when (ex is COMException or RuntimeBinderException or UnauthorizedAccessException) { }
+        finally { Release(link); Release(shell); }
+        throw new ToolException("Не удалось определить путь программы из ярлыка — укажи её имя в меню «Пуск» или полный путь.");
+    }
+
+    internal static StartApp? FindStartApp(string name, CancellationToken ct)
+    {
+        StartApp? match = null;
+        bool ambiguous = false;
+        if (!ReadStartApps((displayName, item) =>
+        {
+            dynamic entry = item;
+            var id = entry.Path as string;
+            if (!displayName.Equals(name, StringComparison.OrdinalIgnoreCase) && !string.Equals(id, name, StringComparison.OrdinalIgnoreCase)) return;
+            var target = entry.ExtendedProperty("System.Link.TargetParsingPath") as string ?? id;
+            var app = target != null && Path.IsPathFullyQualified(target)
+                ? new StartApp(target, entry.ExtendedProperty("System.Link.Arguments") as string ?? "")
+                : id != null && entry.ExtendedProperty("System.AppUserModel.PackageFamilyName") is string family &&
+                    id.StartsWith(family + "!", StringComparison.OrdinalIgnoreCase)
+                    ? new StartApp(@"shell:AppsFolder\" + id, Packaged: true) : null;
+            if (app == null) return;
+            if (match != null && (!PathHelper.SamePath(match.Target, app.Target) || match.Arguments != app.Arguments)) ambiguous = true;
+            match = app;
+        }, ct)) return null;
+        if (ambiguous) throw new ToolException("В меню «Пуск» есть несколько приложений с этим именем — укажи путь к нужной программе.");
+        return match;
+    }
+
+    static bool ReadStartApps(Action<string, object> add, CancellationToken ct)
     {
         object? shell = null, folder = null, items = null;
         try
@@ -147,7 +186,7 @@ static class ComputerInventory
             {
                 ct.ThrowIfCancellationRequested();
                 object? item = ((dynamic)items).Item(i);
-                try { if (item != null && ((dynamic)item).Name is string name) add(name); }
+                try { if (item != null && ((dynamic)item).Name is string name) add(name, item); }
                 finally { Release(item); }
             }
             return true;
@@ -159,9 +198,10 @@ static class ComputerInventory
             Release(folder);
             Release(shell);
         }
-        static void Release(object? value)
-        {
-            if (value != null && Marshal.IsComObject(value)) Marshal.ReleaseComObject(value);
-        }
+    }
+
+    static void Release(object? value)
+    {
+        if (value != null && Marshal.IsComObject(value)) Marshal.ReleaseComObject(value);
     }
 }

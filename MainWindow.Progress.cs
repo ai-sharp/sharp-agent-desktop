@@ -10,20 +10,20 @@ public partial class MainWindow
     {
         readonly Shimmer _label = new() { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         readonly DockPanel _header = new() { MinHeight = 25 };
+        readonly TextBlock? _glyph;
         TextBlock? _error, _reconnectGlyph;
         int _errors;
         bool _expandAfterReconnect;
         public readonly StackPanel Items = new();
         public readonly Expander View = new() { Style = Theme.Style("ProgressSection") };
         public PlanCard? Plan;
-        public ProgressSection? Searches, WebSearches, Computer;
         public bool IsRunning => _label.IsActive;
         public Shimmer Label => _label;
         public string? ReconnectStatus { get; private set; }
 
         public ProgressSection(string title, string? glyph = null)
         {
-            if (glyph != null) _header.Children.Add(GlyphText(glyph, 16, "TextMuted", new(0, 0, 8, 0)));
+            if (glyph != null) _header.Children.Add(_glyph = GlyphText(glyph, 16, "TextMuted", new(0, 0, 8, 0)));
             _label.AlwaysAnimate = glyph == null;
             _header.Children.Add(_label);
             View.Header = _header;
@@ -89,13 +89,20 @@ public partial class MainWindow
             return group;
         }
 
+        public void AddAction(string glyph, string title, UIElement item)
+        {
+            Items.Children.Add(item);
+            if (_glyph != null) _glyph.Text = glyph;
+            SetTitle(title, animate: false);
+        }
+
         public void Start()
         {
             _label.IsActive = View.IsExpanded = true;
             Plan?.Update(IsRunning);
         }
 
-        public void SetPlan(List<AgentRunner.PlanItem> items, bool animate)
+        public void SetPlan(List<ChatPresentation.PlanItem> items, bool animate)
         {
             if (items.Count == 0) return;
             if (Plan == null)
@@ -121,7 +128,7 @@ public partial class MainWindow
         readonly ProgressSection _section = new("", Glyphs.Check) { View = { IsExpanded = true }, Label = { AlwaysAnimate = true } };
         readonly ProgressBar _meter = new() { Style = Theme.Style("Meter"), Margin = new(0, 8, 0, 6) };
         readonly StackPanel _tasks = new();
-        List<AgentRunner.PlanItem> _items = [];
+        List<ChatPresentation.PlanItem> _items = [];
         bool _showingSpinner;
         public FrameworkElement View => _section.View;
 
@@ -131,7 +138,7 @@ public partial class MainWindow
             _section.Items.Children.Add(_tasks);
         }
 
-        public void Update(bool running, List<AgentRunner.PlanItem>? items = null, bool animate = false)
+        public void Update(bool running, List<ChatPresentation.PlanItem>? items = null, bool animate = false)
         {
             items ??= _items;
             int current = items.FindIndex(item => item.Status == "in_progress");
@@ -177,52 +184,23 @@ public partial class MainWindow
     DispatcherTimer? _workStatusTimer;
     ModelProgress? _pendingModelProgress;
     RichTextBox? _draftView;
-    int _draftShown;
     bool _draftIsProgress, _preparingAnswer;
 
     sealed record ComposerLoad(string Label, string? Remaining = null, double Percent = 0, bool IsIndeterminate = true, bool IsIndexing = false);
-    int _loadingRefreshQueued;
-    ProjectWatcher.IndexProgress? IndexProgress => _agent?.WorkMode == true ? _toolContext.ProjectWatcher.Progress : null;
-    bool ChatSubmitBusy => ChatFileBusy || IndexProgress != null;
-
-    void OnIndexProgressChanged()
-    {
-        if (Interlocked.Exchange(ref _loadingRefreshQueued, 1) != 0) return;
-        _ = Dispatcher.InvokeAsync(() =>
-        {
-            Interlocked.Exchange(ref _loadingRefreshQueued, 0);
-            UpdateSendButton();
-        }, DispatcherPriority.Background);
-    }
+    bool ChatSubmitBusy => ChatFileBusy;
 
     string? UpdateComposerLoading()
     {
-        ComposerLoad? load = null;
-        if (IndexProgress is { } progress)
-        {
-            var label = progress.Phase switch
-            {
-                ProjectWatcher.IndexPhase.Documents => Tr("Индексация документов", "Indexing documents"),
-                ProjectWatcher.IndexPhase.Scans => Tr("Распознавание сканов", "Recognizing scanned documents"),
-                _ => Tr("Индексация проекта", "Indexing project"),
-            };
-            load = progress.Total == 0 ? new(label, IsIndexing: true) : new(label,
-                progress.Done < progress.Total ? Tr($"Осталось {progress.Total - progress.Done} из {progress.Total}", $"{progress.Total - progress.Done} of {progress.Total} remaining")
-                    : Tr("Завершение…", "Finishing…"),
-                100d * progress.Done / progress.Total, IsIndeterminate: false, IsIndexing: true);
-        }
-        else if (_attachmentImports > 0) load = new(Tr("Подготовка вложений…", "Preparing attachments…"));
-        else if (_chatOperation != null) load = new(Tr("Загрузка данных чата…", "Loading chat data…"));
-        var status = IsShown(ChatSkeleton) && load is { IsIndexing: false } ? null : load;
+        ComposerLoad? load = _chatOperation != null ? new(Tr("Загрузка данных чата…", "Loading chat data…")) : null;
+        var status = IsShown(ChatSkeleton) ? null : load;
         if (!Equals(ComposerLoadingStatus.Content, status)) ComposerLoadingStatus.Content = status;
         return load?.Label;
     }
-
     ProgressSection EnsureProgress()
     {
         if (_chatView.Progress is { } progress) return progress;
         progress = _chatView.Progress = new(Tr("Ход работы", "Progress"));
-        progress.View.Margin = new(0, 8, 0, 8);
+        progress.View.Margin = new(0, 6, 0, 0);
         AppendToChat(progress.View);
         return progress;
     }
@@ -232,8 +210,6 @@ public partial class MainWindow
         ResetProgressStep();
         _chatView.ActiveTools.Clear();
         _chatView.FinishedToolStatus = null;
-        _chatView.ContextStatus = null;
-        _chatView.Compacting = false;
         EnsureProgress().Start();
         SetProgressHint(Tr("Подготовка запроса…", "Preparing request…"));
         UpdateWorkStatus();
@@ -265,18 +241,16 @@ public partial class MainWindow
         progress.Finish(title);
         _chatView.ActiveTools.Clear();
         _chatView.FinishedToolStatus = null;
-        _chatView.ContextStatus = null;
         _workStatusTimer?.Stop();
-        _chatView.Compacting = false;
         ResetProgressStep();
     }
 
     void ResetProgressStep()
     {
         FlushModelProgress();
-        _chatView.Commands = null;
-        _chatView.SingleCommand = null;
-        _chatView.ReasoningRow = _chatView.CommentaryRow = null;
+        _chatView.Actions = null;
+        _chatView.ReasoningRow = null;
+        _chatView.ReconnectRow = null;
     }
 
     void UpdateWorkStatus()
@@ -294,8 +268,7 @@ public partial class MainWindow
             delay = finished.Until - now;
         }
         else if (_chatView.FinishedToolStatus is { } previous && previous.Until <= now) _chatView.FinishedToolStatus = null;
-        status ??= _chatView.Compacting ? Tr("Сжатие контекста…", "Compacting context…") : _chatView.ContextStatus ??
-            (_preparingAnswer ? Tr("Рассуждаю…", "Reasoning…") : Tr("Думаю…", "Thinking…"));
+        status ??= _preparingAnswer ? Tr("Рассуждаю…", "Reasoning…") : Tr("Думаю…", "Thinking…");
         if (delay > 0 && !_suppressAnimation)
         {
             var interval = TimeSpan.FromMilliseconds(delay);
@@ -310,38 +283,34 @@ public partial class MainWindow
 
     void ShowReconnect(int attempt, int total)
     {
-        SetProgressHint(null);
-        EnsureProgress().SetReconnectStatus(Tr($"Переподключение {attempt}/{total}", $"Reconnecting {attempt}/{total}"));
+        FlushModelProgress();
+        var status = Tr($"Переподключение {attempt}/{total}", $"Reconnecting {attempt}/{total}");
+        if (_chatView.ReconnectRow == null)
+        {
+            var label = new TextBlock { VerticalAlignment = VerticalAlignment.Center }.Paint(ForegroundProperty, "TextMuted");
+            AddProgressItem(new DockPanel
+            {
+                MinHeight = 25,
+                Children = { GlyphText(Glyphs.Wifi, 14, "TextMuted", new(0, 0, 8, 0)), label },
+            });
+            _chatView.ReconnectRow = label;
+        }
+        _chatView.ReconnectRow.Text = status;
+        EnsureProgress().SetReconnectStatus(status);
         UpdateWorkStatus();
     }
 
     void ClearReconnect()
     {
+        _chatView.ReconnectRow = null;
         if (_chatView.Progress is not { ReconnectStatus: not null } progress) return;
         progress.SetReconnectStatus(null);
-        UpdateWorkStatus();
-    }
-
-    void ShowCompacting()
-    {
-        _chatView.Compacting = true;
-        _chatView.Progress?.SetReconnectStatus(null);
-        SetProgressHint(null);
-        UpdateWorkStatus();
-    }
-
-    void ShowPreparingContext(string status)
-    {
-        _chatView.ContextStatus = status;
-        _chatView.Compacting = false;
         UpdateWorkStatus();
     }
 
     void ShowThinking()
     {
         ResetProgressStep();
-        _chatView.Compacting = false;
-        _chatView.ContextStatus = null;
         _chatView.Progress?.SetReconnectStatus(null);
         SetProgressHint(null);
         UpdateWorkStatus();
@@ -349,7 +318,14 @@ public partial class MainWindow
 
     void OnModelProgress(ModelProgress progress)
     {
-        if (progress is { Reasoning.Length: > 0 } or { Commentary.Length: > 0 }) ClearReconnect();
+        if (!string.IsNullOrWhiteSpace(progress.Commentary))
+        {
+            FlushModelProgress();
+            ClearReconnect();
+            AddProgressItem(ProgressText(progress.Commentary, Tr("Промежуточное сообщение", "Interim message")));
+        }
+        if (string.IsNullOrWhiteSpace(progress.Reasoning)) return;
+        ClearReconnect();
         _pendingModelProgress = progress;
         if (_suppressAnimation)
         {
@@ -365,18 +341,13 @@ public partial class MainWindow
         _modelProgressTimer?.Stop();
         if (_pendingModelProgress is not { } progress) return;
         _pendingModelProgress = null;
-        UpdateProgressText(ref _chatView.ReasoningRow, progress.Reasoning, Tr("Рассуждения модели", "Model reasoning"));
-        UpdateProgressText(ref _chatView.CommentaryRow, progress.Commentary, Tr("Промежуточное сообщение", "Interim message"));
-    }
-
-    void UpdateProgressText(ref RichTextBox? row, string? markdown, string label)
-    {
-        if (string.IsNullOrWhiteSpace(markdown))
+        if (progress.Reasoning is not { Length: > 0 } markdown) return;
+        if (_chatView.ReasoningRow is not { } row)
         {
-            if (row != null) _chatView.Progress?.Items.Children.Remove(row);
-            row = null;
+            row = ProgressText(markdown, Tr("Рассуждения модели", "Model reasoning"));
+            AddProgressItem(row);
+            _chatView.ReasoningRow = row;
         }
-        else if (row == null) AddProgressItem(row = ProgressText(markdown, label));
         else if (!row.Selection.IsEmpty || row.IsMouseCaptureWithin) row.Tag = ChatDocument(markdown, "TextSoft");
         else
         {
@@ -412,57 +383,29 @@ public partial class MainWindow
 
     void RenderDraft()
     {
-        var text = _draftText.ToString();
+        var text = _draftText.ToString().TrimStart();
         _compactChat?.ShowDraft(_draftIsProgress ? null : text);
-        if (string.IsNullOrWhiteSpace(text)) return;
+        if (text.Length == 0) return;
+        var document = ChatDocument(text, _draftIsProgress ? "TextSoft" : "Text");
         if (_draftView == null)
         {
-            var document = new FlowDocument(new Paragraph(new Run()) { Margin = new(0) })
-            {
-                PagePadding = new(0), FontFamily = Theme.Ui, FontSize = 14, LineHeight = 23,
-            }.Paint(TextElement.ForegroundProperty, _draftIsProgress ? "TextSoft" : "Text");
             _draftView = ReadOnlyChatText(document, Tr("Ответ агента", "Agent response"));
-            _draftView.Margin = new(-5, 8, -5, 8);
+            _draftView.Margin = new(-5, 2, -5, 6);
             _draftView.ContextMenu = (ContextMenu)Application.Current.Resources["ReadOnlyTextMenu"];
-            _draftShown = 0;
             if (!_draftIsProgress) AppendToChat(_draftView);
+        }
+        else if (!_draftView.Selection.IsEmpty || _draftView.IsMouseCaptureWithin) _draftView.Tag = document;
+        else
+        {
+            _draftView.Tag = null;
+            _draftView.Document = document;
         }
         if (_draftIsProgress && _draftView.Parent != EnsureProgress().Items)
         {
             ChatPanel.Children.Remove(_draftView);
-            _draftView.Document.Paint(TextElement.ForegroundProperty, "TextSoft");
-            foreach (var run in ((Paragraph)_draftView.Document.Blocks.FirstBlock).Inlines.OfType<Run>())
-                if (run.ReadLocalValue(TextElement.ForegroundProperty) is SolidColorBrush brush)
-                    brush.Color = ((SolidColorBrush)Application.Current.FindResource("TextSoft")).Color;
             AutomationProperties.SetName(_draftView, Tr("Промежуточное сообщение", "Interim message"));
             AddProgressItem(_draftView);
         }
-        AppendDraft(text[_draftShown..]);
-        _draftShown = text.Length;
-    }
-
-    // Merge completed chunks only while selection is idle, preserving text pointers during a drag.
-    void AppendDraft(string chunk)
-    {
-        if (chunk.Length == 0) return;
-        var paragraph = (Paragraph)_draftView!.Document.Blocks.FirstBlock;
-        var settled = (Run)paragraph.Inlines.LastInline;
-        if (!Theme.AnimationsEnabled || (bool)GetValue(Shimmer.MotionSuspendedProperty))
-        {
-            settled.ContentEnd.InsertTextInRun(chunk);
-            return;
-        }
-        var brush = new SolidColorBrush(((SolidColorBrush)Application.Current.FindResource(_draftIsProgress ? "TextSoft" : "Text")).Color);
-        var run = new Run(chunk) { Foreground = brush };
-        paragraph.Inlines.Add(run);
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160));
-        fade.Completed += (_, _) =>
-        {
-            if (_draftView?.Document != paragraph.Parent || !_draftView.Selection.IsEmpty || _draftView.IsMouseCaptureWithin || run.PreviousInline is not Run previous) return;
-            previous.ContentEnd.InsertTextInRun(run.Text);
-            paragraph.Inlines.Remove(run);
-        };
-        brush.BeginAnimation(Brush.OpacityProperty, fade);
     }
 
     void ClearDraft(bool interrupted = false)
@@ -483,14 +426,14 @@ public partial class MainWindow
         _compactChat?.ShowDraft(partial);
     }
 
-    void OnAssistantText(string markdown, TimeSpan? elapsed, DateTimeOffset sentAt, string[] nextActions)
+    void OnAssistantText(string markdown, TimeSpan? elapsed, DateTimeOffset sentAt, ServerConversation.LocalReplySource? localReply)
     {
         ClearReconnect();
         FlushModelProgress();
         ClearDraft();
         if (elapsed != null)
         {
-            ShowFinalAnswer(markdown, elapsed, sentAt, nextActions);
+            ShowFinalAnswer(markdown, elapsed, sentAt, localReply);
             if (!string.IsNullOrWhiteSpace(markdown)) WarmReadAloud(markdown);
             SyncCompactChat();
             _compactChat?.SetStatus(string.IsNullOrWhiteSpace(markdown) ? Tr("Запрос завершён", "Request complete") : Tr("Ответ готов", "Response ready"), "Success");
@@ -498,14 +441,13 @@ public partial class MainWindow
         else if (!string.IsNullOrWhiteSpace(markdown)) AddProgressItem(ProgressText(markdown, Tr("Промежуточное сообщение", "Interim message")));
     }
 
-    void ShowFinalAnswer(string markdown, TimeSpan? elapsed, DateTimeOffset? sentAt, string[] nextActions)
+    void ShowFinalAnswer(string markdown, TimeSpan? elapsed, DateTimeOffset? sentAt, ServerConversation.LocalReplySource? localReply)
     {
-        _chatView.NextActions = nextActions;
         EnsureProgress();
-        FinishProgress(elapsed is { } time ? Tr("Выполнено за ", "Completed in ") + Tokens.Duration(time) : Tr("Выполнено", "Completed"));
+        FinishProgress(elapsed is { } time ? Tr("Выполнил за ", "Completed in ") + Tokens.Duration(time) : Tr("Выполнено", "Completed"));
         _chatView.Progress = null;
         _chatView.ProgressHint = null;
-        if (!string.IsNullOrWhiteSpace(markdown)) AddAssistantMessage(markdown, sentAt);
+        if (!string.IsNullOrWhiteSpace(markdown)) AddAssistantMessage(markdown, sentAt, localReply);
     }
 
     RichTextBox ProgressText(string markdown, string label)
@@ -518,11 +460,10 @@ public partial class MainWindow
     void AddProgressItem(UIElement item)
     {
         SetProgressHint(null);
-        var progress = EnsureProgress();
-        _chatView.Commands = null;
-        _chatView.SingleCommand = null;
-        progress.Computer = null;
-        progress.Items.Children.Add(item);
+        _chatView.Actions = null;
+        _chatView.ReasoningRow = null;
+        _chatView.ReconnectRow = null;
+        EnsureProgress().Items.Children.Add(item);
     }
 
     void CompletePlan(string id, string argumentsJson, string output, bool isError)
@@ -532,61 +473,19 @@ public partial class MainWindow
             CompleteToolRow(AddToolRow(id, "update_plan", argumentsJson), output, true);
             return;
         }
-        var items = AgentRunner.PlanItems(ParseObject(argumentsJson));
+        var items = ChatPresentation.PlanItems(ParseObject(argumentsJson));
         if (items.Count == 0) return;
         SetProgressHint(null);
-        var progress = EnsureProgress();
-        progress.Computer = null;
-        progress.SetPlan(items, animate: !_suppressAnimation);
+        EnsureProgress().SetPlan(items, animate: !_suppressAnimation);
     }
 
-    ProgressSection? AddProgressTool(string name, UIElement item)
+    ProgressSection AddProgressTool(string glyph, string title, UIElement item)
     {
-        var current = EnsureProgress();
-        if (ComputerTools.IsControl(name))
-        {
-            SetProgressHint(null);
-            _chatView.Commands = null;
-            _chatView.SingleCommand = null;
-            var children = current.Items.Children;
-            if (children.Count == 0 || children[^1] != current.Computer?.View) current.Computer = null;
-            ProgressSection.AddGroupedTool(ref current.Computer, current.Items, item, name);
-            return null;
-        }
-        if (name is "search_text" or WebResearch.Name)
-        {
-            SetProgressHint(null);
-            _chatView.Commands = null;
-            _chatView.SingleCommand = null;
-            ref var searches = ref (name == WebResearch.Name ? ref current.WebSearches : ref current.Searches);
-            var group = ProgressSection.AddGroupedTool(ref searches, current.Items, item, name);
-            return name == WebResearch.Name ? group : null;
-        }
-        if (name is not ("exec_command" or "run_command" or "run_plugin"))
-        {
-            AddProgressItem(item);
-            return null;
-        }
-        var rows = current.Items.Children;
-        var last = rows.Count > 0 ? rows[^1] : null;
-        var commands = _chatView.Commands;
-        if (commands == null || last != commands.View)
-        {
-            if (_chatView.SingleCommand is not { } first || first != last)
-            {
-                AddProgressItem(item);
-                _chatView.SingleCommand = item;
-                return null;
-            }
-            commands = _chatView.Commands = new(Tr("Команды · 2", "Commands · 2"), Glyphs.Terminal) { View = { IsExpanded = true } };
-            _chatView.SingleCommand = null;
-            rows.RemoveAt(rows.Count - 1);
-            rows.Add(commands.View);
-            commands.Items.Children.Add(first);
-        }
-        commands.Items.Children.Add(item);
-        int count = commands.Items.Children.Count;
-        commands.SetTitle(Tr($"Команды · {count}", $"Commands · {count}"), animate: false);
-        return null;
+        SetProgressHint(null);
+        _chatView.ReasoningRow = null;
+        var group = _chatView.Actions ??= ProgressSection.Collapsed(title, glyph, EnsureProgress().Items);
+        group.AddAction(glyph, title, item);
+        return group;
     }
+
 }

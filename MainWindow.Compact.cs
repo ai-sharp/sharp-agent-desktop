@@ -1,5 +1,3 @@
-using System.Windows.Interop;
-
 namespace SharpAgent;
 
 public partial class MainWindow
@@ -51,7 +49,8 @@ public partial class MainWindow
         CloseFlyout();
         CloseOverlay();
         SaveState();
-        var compact = _compactChat = new CompactChatWindow(AnswerView) { Draft = InputBox.Text };
+        var compact = _compactChat = new CompactChatWindow(AnswerView,
+            text => ChatText(text, "Text", Tr("Ответ агента", "Agent response"))) { Draft = InputBox.Text };
         compact.FontSize = 14 + ChatTextSize.Extra;
         compact.ChangesPill.Click += ChangesPill_Click;
         compact.DraftChanged += ComposerDraftChanged;
@@ -60,6 +59,9 @@ public partial class MainWindow
         compact.Stop += StopAgent;
         compact.EndTalk += EndTalk;
         compact.TalkPanel.Click += TalkPanel_Click;
+        compact.TalkSpeakerButton.Click += TalkSpeaker_Click;
+        compact.TalkMicrophoneButton.Click += TalkMicrophone_Click;
+        UpdateTalkAudioButtons();
         compact.DismissToast += HideToast;
         compact.ToastAction.Click += ToastAction_Click;
         compact.ChooseFiles += PickAttachmentFiles;
@@ -84,19 +86,8 @@ public partial class MainWindow
             if (!HasFiles(e.Data)) return;
             e.Handled = true;
             if (WaitForChatFile(_chatOperation != null)) return;
-            _ = AddAttachmentsAsync(AttachmentDropPaths(e.Data));
+            AddAttachments(AttachmentDropPaths(e.Data));
             compact.FocusInput();
-        };
-        compact.Closed += (_, _) =>
-        {
-            if (_compactChat != compact) return;
-            compact.QuestionSlot.Content = null;
-            _compactChat = null;
-            if (Dispatcher.HasShutdownStarted || _installingUpdate) return;
-            var draft = compact.Draft.ReplaceLineEndings("\n");
-            if (InputBox.Text != draft) ComposerDraft = draft;
-            ActivateChatWindow();
-            if (CurrentRun?.Question == null) InputBox.Focus();
         };
         SyncCompactChat();
         UpdateChangesPill();
@@ -107,9 +98,31 @@ public partial class MainWindow
             UpdateWorkStatus();
             if (!_draftIsProgress) compact.ShowDraft(_draftText.ToString());
         }
-        compact.Show();
-        // Only Computer Use needs this: its screenshots must show the desktop behind the window.
-        if (_toolContext is { ComputerUse: true, SandboxRoot: null }) WindowEffects.ExcludeFromCapture(new WindowInteropHelper(compact).Handle);
+        WindowEffects.CaptureScope? capture = null;
+        compact.Closed += (_, _) =>
+        {
+            capture?.Dispose();
+            if (_compactChat != compact) return;
+            compact.QuestionSlot.Content = null;
+            _compactChat = null;
+            if (Dispatcher.HasShutdownStarted || _installingUpdate) return;
+            var draft = compact.Draft.ReplaceLineEndings("\n");
+            if (InputBox.Text != draft) ComposerDraft = draft;
+            ActivateChatWindow();
+            if (CurrentRun?.Question == null) InputBox.Focus();
+        };
+        try
+        {
+            capture = new WindowEffects.CaptureScope();
+            compact.Show();
+        }
+        catch
+        {
+            _compactChat = null;
+            capture?.Dispose();
+            compact.Close();
+            throw;
+        }
         Hide();
         ActivateChatWindow();
         if (CurrentRun?.Question == null) compact.FocusInput();
@@ -123,9 +136,9 @@ public partial class MainWindow
         for (int i = history.Count - 1; i >= 0 && messages.Count < 16; i--)
         {
             if (history[i] is not JsonObject message) continue;
-            var role = AgentRunner.Role(message);
-            if (role == "user" || role == "assistant" && message["tool_calls"] == null && AgentRunner.ReviewOf(message) == null &&
-                !string.IsNullOrWhiteSpace(AgentRunner.ExtractText(message["content"])))
+            var role = ChatPresentation.Role(message);
+            if (role == "user" || role == "assistant" &&
+                !string.IsNullOrWhiteSpace(ChatPresentation.ExtractText(message["content"])))
                 messages.Add(message);
         }
         messages.Reverse();

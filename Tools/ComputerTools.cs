@@ -32,7 +32,7 @@ public sealed class ComputerTools(bool automationOnly = false)
         ControlType.ListItem, ControlType.TabItem, ControlType.Hyperlink, ControlType.Slider, ControlType.TreeItem, ControlType.DataItem,
         ControlType.SplitButton, ControlType.Document,
     ];
-    IntPtr _window, _browserWindow;
+    IntPtr _window;
     int _pid;
     Process? _launched;
     (Rect Window, int Left, int Top, int Width, int Height, double Scale)? _shot;
@@ -53,9 +53,9 @@ public sealed class ComputerTools(bool automationOnly = false)
             Parameters = Schema.Object(
                 new Prop("action", "string", "Действие.", Required: true,
                     Enum: ["launch", "windows", "tree", "click", "type", "keys", "scroll", "ocr", "screenshot", "save_baseline", "compare_baseline", "wait", "close"]),
-                new Prop("path", "string", "launch: программа, ярлык или файл."),
+                new Prop("path", "string", "launch: имя приложения в меню «Пуск», программа, ярлык или файл."),
                 new Prop("arguments", "string", "launch: аргументы командной строки."),
-                new Prop("window", "string", "Окно: id из windows/launch, browser для встроенного браузера или часть заголовка. По умолчанию — текущее окно."),
+                new Prop("window", "string", "Окно: id из windows/launch, часть заголовка. По умолчанию — текущее окно."),
                 new Prop("element", "string", "Элемент: #номер из последнего tree либо имя или AutomationId. Для scroll укажи элемент, который нужно показать."),
                 new Prop("x", "integer", "click без element: X на последнем скриншоте."),
                 new Prop("y", "integer", "click без element: Y на последнем скриншоте."),
@@ -89,7 +89,6 @@ public sealed class ComputerTools(bool automationOnly = false)
 
     ConfirmRequest? Confirm(ToolArgs a, ToolContext c)
     {
-        UpdateBrowserAccess(a, c);
         var action = a.Optional("action");
         if (action == "launch")
             return new("Запустить программу?", $"{a.Required("path")} {a.Optional("arguments")}".Trim(), "Запустить", Danger: true);
@@ -97,7 +96,7 @@ public sealed class ComputerTools(bool automationOnly = false)
             ResolveWindow(a.Optional("window"), a.Optional("element")) is var window && window == IntPtr.Zero)
             return null;
         var pid = PidOf(window);
-        if (IsBrowserWindow(window) || Allowed(action, pid)) return null;
+        if (Allowed(action, pid)) return null;
         _asked = pid;
         var subject = $"«{TitleOf(window)}» — {ProcessName(pid)}";
         return action == "close"
@@ -106,8 +105,8 @@ public sealed class ComputerTools(bool automationOnly = false)
                 Note: "До конца этого запуска агент сможет нажимать, вводить текст и отправлять сочетания клавиш в окна этой программы.");
     }
 
-    // Programs this run launched are trusted; the embedded browser is part of this run.
-    bool Allowed(string action, int pid) => IsBrowserWindow(_window) || _started.Contains(pid) || action != "close" && _trusted.Contains(pid);
+    // Programs this run launched are trusted.
+    bool Allowed(string action, int pid) => _started.Contains(pid) || action != "close" && _trusted.Contains(pid);
 
     internal async Task<string> RunAsync(ToolArgs a, ToolContext c, CancellationToken ct)
     {
@@ -128,15 +127,16 @@ public sealed class ComputerTools(bool automationOnly = false)
     {
         try
         {
-            UpdateBrowserAccess(a, c);
-            if (_tree.Run != ct)
+            var run = c.ComputerRun ?? ct;
+            if (_tree.Run != run)
             {
-                _tree.Run = ct;
+                _tree.Run = run;
                 _tree.Latest = null;
             }
-            if (ct != _run)
+            if (run != _run)
             {
-                _run = ct;
+                _run = run;
+                _shot = null;
                 _started.Clear();
                 _trusted.Clear();
             }
@@ -159,27 +159,36 @@ public sealed class ComputerTools(bool automationOnly = false)
         catch (InvalidOperationException) { throw new ToolException("элемент не поддерживает это действие."); }
     }
 
-    void UpdateBrowserAccess(ToolArgs args, ToolContext context)
-    {
-        if (!args.BrowserAllowed && _window != IntPtr.Zero && _window == _browserWindow) Use(IntPtr.Zero);
-        _browserWindow = args.BrowserAllowed ? context.BrowserWindow?.Invoke() ?? IntPtr.Zero : IntPtr.Zero;
-    }
 
     async Task<string> LaunchAsync(ToolArgs a, ToolContext c, CancellationToken ct)
     {
-        string path = a.Required("path"), arguments = a.Optional("arguments") ?? "";
+        string path = a.Required("path").Trim().Trim('"'), arguments = a.Optional("arguments") ?? "";
         var program = PathPart(path, c.WorkingDirectory, c);
-        path = program ?? path;
-        var folder = Path.IsPathFullyQualified(path) && Path.GetDirectoryName(path) is { } dir ? dir : c.WorkingDirectory;
-        foreach (var full in arguments.Split([' ', '"'], StringSplitOptions.RemoveEmptyEntries).SelectMany(part => part.Split('=', 2)).Append(arguments)
-                     .Select(part => PathPart(part, folder, c)).Append(program).OfType<string>())
+        var registered = program == null && path.IndexOfAny(['\\', '/', ':']) < 0 ? ComputerInventory.FindStartApp(path, ct) : null;
+        if (program != null && Path.GetExtension(program).Equals(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(program))
         {
-            c.GuardSecrets(full);
-            c.GuardAppFiles(full);
-            if (Environment.ProcessPath is { } self && PathHelper.SamePath(PathHelper.FinalPath(full), PathHelper.FinalPath(self))) throw OwnWindow();
+            GuardLaunchPath(program, c);
+            registered = ComputerInventory.ReadShortcut(program);
         }
-        var foreground = GetForegroundWindow();
+        if (registered is { Packaged: false })
+        {
+            program = c.Resolve(registered.Target);
+            arguments = (registered.Arguments + " " + arguments).Trim();
+        }
+        path = program ?? registered?.Target ?? path;
+        var folder = program != null && Path.GetDirectoryName(program) is { } dir ? dir : c.WorkingDirectory;
+        if (registered?.WorkingDirectory is { Length: > 0 } workingDirectory)
+        {
+            folder = c.Resolve(PathHelper.Resolve(workingDirectory, folder));
+            GuardLaunchPath(folder, c);
+        }
+        if (registered is { Packaged: true } && !string.IsNullOrWhiteSpace(arguments))
+            throw new ToolException("Запусти приложение Microsoft Store без параметра arguments.");
+        foreach (var full in LaunchArguments(arguments).SelectMany(part => part.Split('=', 2)).Append(arguments)
+                     .Select(part => PathPart(part, folder, c)).Append(program).OfType<string>())
+            GuardLaunchPath(full, c);
         var before = TopWindows().Select(w => w.Handle).ToHashSet();
+        var executable = program != null && Path.GetExtension(program).Equals(".exe", StringComparison.OrdinalIgnoreCase) ? PathHelper.FinalPath(program) : null;
         Use(IntPtr.Zero);
         _launched?.Dispose();
         _launched = null;
@@ -190,22 +199,27 @@ public sealed class ComputerTools(bool automationOnly = false)
         for (var clock = Stopwatch.StartNew(); clock.Elapsed.TotalSeconds < 30; await Task.Delay(300, ct))
         {
             var windows = TopWindows();
-            var matches = windows.Where(w => process is { HasExited: false } && w.Pid == process.Id).ToList();
-            var found = matches.Count == 1 ? matches[0] : matches.FirstOrDefault(w => w.Handle == process?.MainWindowHandle);
-            if (found.Handle == IntPtr.Zero && Path.IsPathFullyQualified(path) && Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            var active = GetForegroundWindow();
+            var matches = windows.Where(w => w.Pid == process?.Id).ToList();
+            var found = matches.Count == 1 ? matches[0] : matches.FirstOrDefault(w => w.Handle == active || w.Handle == process?.MainWindowHandle);
+            if (found.Handle == IntPtr.Zero && executable != null)
             {
-                var active = GetForegroundWindow();
-                found = windows.FirstOrDefault(w => w.Handle == active && active != foreground && before.Contains(active) && SameExecutable(w.Pid, path));
+                var matching = windows.Where(w => SameExecutable(w.Pid, executable)).ToList();
+                found = matching.FirstOrDefault(w => w.Handle == active);
+                if (found.Handle == IntPtr.Zero && matching.Count == 1 && (process is not { HasExited: false } || !before.Contains(matching[0].Handle)))
+                    found = matching[0];
             }
             // Packaged and single-instance apps, explorer and dotnet run open their window in another process.
             if (found.Handle == IntPtr.Zero && (process is not { HasExited: false } || clock.Elapsed.TotalSeconds > 2) &&
                 windows.Where(w => !before.Contains(w.Handle)).ToList() is { Count: > 0 } fresh)
-                found = fresh.Count == 1 ? fresh[0] : fresh.FirstOrDefault(w => w.Handle == GetForegroundWindow());
+                found = fresh.Count == 1 ? fresh[0] : fresh.FirstOrDefault(w => w.Handle == active);
             if (found.Handle != IntPtr.Zero)
             {
                 // A program that was already running is not trusted just because launch surfaced its window.
-                if (StartedSince(found.Pid, since)) _started.Add(found.Pid);
                 GuardTitle(found.Handle);
+                if ((found.Pid == process?.Id || executable != null && SameExecutable(found.Pid, executable)) && StartedSince(found.Pid, since))
+                    _started.Add(found.Pid);
+                if (IsIconic(found.Handle)) ShowWindow(found.Handle, 4);
                 Use(found.Handle);
                 return $"Запущено: «{found.Title}» (окно {Id(found.Handle)}, процесс {ProcessName(found.Pid)}, PID {found.Pid})\n" + Tree(found.Handle, null);
             }
@@ -216,9 +230,25 @@ public sealed class ComputerTools(bool automationOnly = false)
         throw new ToolException(status + " Окно запуска не определено. Выбери подходящее окно по id.\n" + Windows());
     }
 
+    static void GuardLaunchPath(string path, ToolContext context)
+    {
+        context.GuardSecrets(path);
+        context.GuardAppFiles(path);
+        if (Environment.ProcessPath is { } self && PathHelper.SamePath(PathHelper.FinalPath(path), PathHelper.FinalPath(self))) throw OwnWindow();
+    }
+
+    static string[] LaunchArguments(string arguments)
+    {
+        var argv = CommandLineToArgvW("app " + arguments, out int count);
+        if (argv == IntPtr.Zero) throw new Win32Exception();
+        try { return [.. Enumerable.Range(1, count - 1).Select(i => Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size))!)]; }
+        finally { LocalFree(argv); }
+    }
+
     // Arguments are resolved from the folder the program starts in; network paths are refused by c.Resolve.
     static string? PathPart(string part, string folder, ToolContext c)
     {
+        if (part.AsSpan().Trim().Trim('"').Trim().IsEmpty) return null;
         string full;
         try { full = PathHelper.Resolve(part, folder); }
         catch (ToolException) { return null; }
@@ -228,8 +258,7 @@ public sealed class ComputerTools(bool automationOnly = false)
     string Windows()
     {
         var windows = TopWindows();
-        var lines = windows.Select(w => $"{(w.Handle == _window ? "* " : "")}{Id(w.Handle)} — {AgentRunner.Clip(w.Title, 90)} — {ProcessName(w.Pid)}").ToList();
-        if (IsBrowserWindow(_browserWindow)) lines.Insert(0, $"{(_browserWindow == _window ? "* " : "")}browser — встроенный браузер Sharp Agent — {TitleOf(_browserWindow)}");
+        var lines = windows.Select(w => $"{(w.Handle == _window ? "* " : "")}{Id(w.Handle)} — {ChatPresentation.Clip(w.Title, 90)} — {ProcessName(w.Pid)}").ToList();
         return lines.Count == 0 ? "Видимых окон других программ нет." : "Окна (id — заголовок — процесс):\n" + string.Join("\n", lines);
     }
 
@@ -287,10 +316,8 @@ public sealed class ComputerTools(bool automationOnly = false)
 
     IntPtr ResolveWindow(string? window, string? element = null)
     {
-        if (window?.Equals("browser", StringComparison.OrdinalIgnoreCase) == true)
-            return IsBrowserWindow(_browserWindow) ? _browserWindow : IntPtr.Zero;
         if (window == null && ReferenceNumber(element) is { } number && _tree.Latest is { } tree && tree.Items.ContainsKey(number))
-            return IsWindowVisible(tree.Window) && PidOf(tree.Window) == tree.Process && (!IsOwn(tree.Process) || IsBrowserWindow(tree.Window))
+            return IsWindowVisible(tree.Window) && PidOf(tree.Window) == tree.Process && !IsOwn(tree.Process)
                 ? tree.Window : IntPtr.Zero;
         if (window == null || window.Equals(Id(_window), StringComparison.OrdinalIgnoreCase))
             return IsWindowVisible(_window) && PidOf(_window) == _pid ? _window : IntPtr.Zero;
@@ -410,7 +437,7 @@ public sealed class ComputerTools(bool automationOnly = false)
     {
         var info = e.Cached;
         var rawName = info.Name ?? "";
-        var name = AgentRunner.Clip(rawName.ReplaceLineEndings(" ").Trim(), 80);
+        var name = ChatPresentation.Clip(rawName.ReplaceLineEndings(" ").Trim(), 80);
         var id = info.AutomationId ?? "";
         var type = info.ControlType ?? ControlType.Custom;
         var value = info.IsPassword ? null : e.GetCachedPropertyValue(ValuePattern.ValueProperty, true) as string;
@@ -418,7 +445,7 @@ public sealed class ComputerTools(bool automationOnly = false)
         var text = new StringBuilder(type.ProgrammaticName["ControlType.".Length..]);
         if (name.Length > 0) text.Append($" \"{name}\"");
         if (id.Length > 0 && id != rawName) text.Append(" id=" + id);
-        if (!string.IsNullOrEmpty(value) && value != rawName) text.Append($" = \"{AgentRunner.Clip(value.ReplaceLineEndings(" "), 80)}\"");
+        if (!string.IsNullOrEmpty(value) && value != rawName) text.Append($" = \"{ChatPresentation.Clip(value.ReplaceLineEndings(" "), 80)}\"");
         if (e.GetCachedPropertyValue(TogglePattern.ToggleStateProperty, true) is ToggleState state)
             text.Append(state switch { ToggleState.On => " [отмечен]", ToggleState.Off => " [не отмечен]", _ => " [частично]" });
         if (!info.IsEnabled) text.Append(" [недоступен]");
@@ -522,7 +549,7 @@ public sealed class ComputerTools(bool automationOnly = false)
         _ => null,
     };
 
-    static string Label(AutomationElement e) => e.Current.Name is { Length: > 0 } name ? $"«{AgentRunner.Clip(name, 60)}»"
+    static string Label(AutomationElement e) => e.Current.Name is { Length: > 0 } name ? $"«{ChatPresentation.Clip(name, 60)}»"
         : e.Current.AutomationId is { Length: > 0 } id ? id : e.Current.LocalizedControlType;
 
     static bool PatternNotImplemented(Exception ex) => ex is NotImplementedException or COMException { ErrorCode: unchecked((int)0x80004001) };
@@ -661,7 +688,7 @@ public sealed class ComputerTools(bool automationOnly = false)
             Thread.Sleep(100);
         if (actual == null) return "Замена отправлена; программа не предоставляет значение поля для проверки.";
         if (!Matches(actual))
-            throw new ToolException($"после замены значение поля отличается от ожидаемого: «{AgentRunner.Clip(actual.ReplaceLineEndings(" "), 200)}».");
+            throw new ToolException($"после замены значение поля отличается от ожидаемого: «{ChatPresentation.Clip(actual.ReplaceLineEndings(" "), 200)}».");
         return "Содержимое поля заменено и проверено.";
     }
 
@@ -702,14 +729,14 @@ public sealed class ComputerTools(bool automationOnly = false)
     AutomationElement RequireFocus(IntPtr window, AutomationElement? element)
     {
         var focused = AutomationElement.FocusedElement;
-        if (!IsWindowEnabled(window) || GetForegroundWindow() != ActivationWindow(window) || !BelongsTo(focused, window) || element != null && !Automation.Compare(element, focused))
+        if (!IsWindowEnabled(window) || GetForegroundWindow() != window || !BelongsTo(focused, window) || element != null && !Automation.Compare(element, focused))
             throw new ToolException("фокус ввода вне выбранной цели — обнови tree.");
         return focused;
     }
 
     void Activate(IntPtr window)
     {
-        var target = ActivationWindow(window);
+        var target = window;
         if (IsIconic(target)) ShowWindow(target, 9);
         if (GetForegroundWindow() == target) return;
         SetForegroundWindow(target);
@@ -717,7 +744,6 @@ public sealed class ComputerTools(bool automationOnly = false)
             throw new ToolException("Windows не передала фокус выбранному окну.");
     }
 
-    IntPtr ActivationWindow(IntPtr window) => IsBrowserWindow(window) ? GetAncestor(window, 2) : window;
 
     string State(IntPtr window)
     {
@@ -738,11 +764,11 @@ public sealed class ComputerTools(bool automationOnly = false)
                     .Select(e => e.Cached.Name?.Trim() ?? "").Where(name => name.Length > 0).Distinct()];
             }
             catch (Exception ex) when (ex is ElementNotAvailableException or ArgumentException) { continue; }
-            state += $"\nТакже открыто окно «{other.Title}» ({Id(other.Handle)}): {AgentRunner.Clip(string.Join(" | ", texts), 400)}";
+            state += $"\nТакже открыто окно «{other.Title}» ({Id(other.Handle)}): {ChatPresentation.Clip(string.Join(" | ", texts), 400)}";
         }
         foreach (var popup in PopupRoots(window))
             if (string.Join(" | ", Flatten(popup).Select(e => e.Cached.Name?.Trim() ?? "").Where(name => name.Length > 0).Distinct()) is { Length: > 0 } items)
-                state += $"\nОткрыто меню или список: {AgentRunner.Clip(items, 400)}";
+                state += $"\nОткрыто меню или список: {ChatPresentation.Clip(items, 400)}";
         return state;
     }
 
@@ -763,7 +789,17 @@ public sealed class ComputerTools(bool automationOnly = false)
         var shot = ScreenshotFrame(window);
         var path = Path.Combine(c.LogsFolder ?? c.TempFolder, $"screen_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png");
         var saved = _screens.Capture(window, shot, path, ScreenStateCache.Masks(args.Optional("ignore")));
-        return $"{ShotPrefix}{saved.Path}\nОкно «{TitleOf(window)}», снимок {shot.PixelWidth}×{shot.PixelHeight}. Координаты x, y для click — по этому снимку. " +
+        BitmapSource preview = shot;
+        var bytes = ImageEncoder.Encode(new JpegBitmapEncoder { QualityLevel = 65 }, preview);
+        while (bytes.Length > 160 << 10)
+        {
+            preview = new TransformedBitmap(preview, new ScaleTransform(0.8, 0.8));
+            bytes = ImageEncoder.Encode(new JpegBitmapEncoder { QualityLevel = 65 }, preview);
+        }
+        args.Images = [new("Скриншот окна", "data:image/jpeg;base64," + Convert.ToBase64String(bytes))];
+        if (_shot is { } current)
+            _shot = (current.Window, current.Left, current.Top, preview.PixelWidth, preview.PixelHeight, current.Scale * preview.PixelWidth / shot.PixelWidth);
+        return $"{ShotPrefix}{saved.Path}\nОкно «{TitleOf(window)}», снимок {preview.PixelWidth}×{preview.PixelHeight}. Координаты x, y для click — по этому снимку. " +
                "Изображение передаётся тебе следующим сообщением, если модель видит картинки." + saved.Note;
     }
 
@@ -886,7 +922,6 @@ public sealed class ComputerTools(bool automationOnly = false)
 
     static ToolException OwnWindow() => new("управлять окнами самой программы Sharp Agent нельзя.");
 
-    bool IsBrowserWindow(IntPtr window) => window != IntPtr.Zero && window == _browserWindow && IsWindowVisible(window);
 
     static string ProcessName(int pid) => Path.GetFileNameWithoutExtension(ImagePath(pid)) ?? "?";
 
@@ -965,6 +1000,8 @@ public sealed class ComputerTools(bool automationOnly = false)
 
     delegate bool EnumProc(IntPtr window, IntPtr data);
 
+    [DllImport("shell32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CommandLineToArgvW(string commandLine, out int count);
+    [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr data);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);

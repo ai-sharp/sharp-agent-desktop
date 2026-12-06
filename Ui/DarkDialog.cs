@@ -4,6 +4,8 @@ namespace SharpAgent.Ui;
 
 public sealed class DarkDialog : Window
 {
+    internal enum Choice { Cancel, Confirm, Alternative }
+
     DarkDialog(Window owner, string title, FrameworkElement body, FrameworkElement buttons)
     {
         Owner = owner;
@@ -57,7 +59,12 @@ public sealed class DarkDialog : Window
     }
 
     public static bool Ask(Window owner, string title, string message, string okText,
-        string? cancelText = null, bool danger = false, string? code = null, bool delayed = false, CancellationToken ct = default)
+        string? cancelText = null, bool danger = false, string? code = null, bool delayed = false, CancellationToken ct = default) =>
+        AskChoice(owner, title, message, okText, cancelText, danger, code, delayed, ct) == Choice.Confirm;
+
+    internal static Choice AskChoice(Window owner, string title, string message, string okText,
+        string? cancelText = null, bool danger = false, string? code = null, bool delayed = false, CancellationToken ct = default,
+        string? alternativeText = null)
     {
         if (code != null)
         {
@@ -77,10 +84,22 @@ public sealed class DarkDialog : Window
             }.Paint(Border.BackgroundProperty, "BlockBg"));
         var ok = new Button { Content = okText, IsDefault = !danger && !delayed, IsEnabled = !delayed, Margin = new(8, 0, 0, 0), Style = Theme.Style(danger ? "DangerButton" : "PrimaryButton") };
         var cancel = new Button { Content = cancelText ?? Tr("Отмена", "Cancel"), IsCancel = true };
-        var dialog = new DarkDialog(owner, title, body, new StackPanel
+        var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 24, 0, 0), Children = { cancel, ok },
-        });
+        };
+        var dialog = new DarkDialog(owner, title, body, buttons);
+        var result = Choice.Cancel;
+        if (alternativeText != null)
+        {
+            var alternative = new Button { Content = alternativeText, Margin = new(8, 0, 0, 0) };
+            buttons.Children.Insert(1, alternative);
+            alternative.Click += (_, _) =>
+            {
+                result = Choice.Alternative;
+                dialog.DialogResult = false;
+            };
+        }
         ok.Click += (_, _) => dialog.DialogResult = true;
         cancel.Click += (_, _) => dialog.DialogResult = false;
         dialog.Loaded += (_, _) =>
@@ -92,7 +111,7 @@ public sealed class DarkDialog : Window
         {
             if (dialog.IsVisible) dialog.Close();
         }));
-        return dialog.Run() == true;
+        return dialog.Run() == true ? Choice.Confirm : result;
     }
 
     public static void Show(Window owner, string title, FrameworkElement content, string? closeText = null)

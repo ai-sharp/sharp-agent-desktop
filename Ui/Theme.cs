@@ -68,6 +68,7 @@ public static class Theme
         ("DiffAddText", "#17722F"), ("DiffRemove", "#FBE1E3"), ("Shade", "#59000000"), ("HoverLight", "#000000"),
         ("CodeKeyword", "#70338B"), ("CodeString", "#3C6422"), ("CodeNumber", "#175E8B"), ("CodeName", "#8B4311"),
         ("CaptionHover", "#14000000"), ("CaptionPressed", "#0C000000"),
+        ("VoiceOrbBg", "#101010"), ("VoiceOrbFg", "#FFFFFF"), ("VoiceOrbThinkingFg", "#B0B0B0"),
     }.ToDictionary(pair => pair.Item1, pair => (Color)ColorConverter.ConvertFromString(pair.Item2));
     static Dictionary<string, Color>? _darkColors;
 
@@ -81,14 +82,14 @@ public static class Theme
         bool changed = false;
         foreach (var (key, light) in LightColors) changed |= Set(resources, key, IsLight ? light : _darkColors[key]);
         Color ColorOf(string key) => ((SolidColorBrush)resources[key]).Color;
-        Color bg = ColorOf("Bg"), fill = ReadWindowsAccent();
+        Color bg = ColorOf("Bg"), fill = IsLight ? Colors.Black : Colors.White;
         Color toward = IsLight ? Colors.Black : Colors.White, away = IsLight ? Colors.White : Colors.Black;
         for (int i = 0; i < 20 && Contrast(fill, bg) < 3.0; i++) fill = Mix(fill, toward, 0.08);
         var dark = Color.FromRgb(0x10, 0x10, 0x12);
         // Accent text must stay readable on the hardest surface it is used on: Raised in dark, Surface3 in light.
         Color text = fill, hardest = ColorOf(IsLight ? "Surface3" : "Raised");
         for (int i = 0; i < 20 && Contrast(text, hardest) < 4.5; i++) text = Mix(text, toward, 0.08);
-        Color bubble = Mix(away, fill, IsLight ? 0.15 : 0.6), bubbleText = ColorOf("UserBubbleText");
+        Color bubble = Mix(away, fill, IsLight ? 0.15 : 0.28), bubbleText = ColorOf("UserBubbleText");
         for (int i = 0; i < 20 && Contrast(bubbleText, bubble) < 4.5; i++) bubble = Mix(bubble, away, 0.08);
         changed |= Set(resources, "Accent", fill);
         changed |= Set(resources, "OnAccent", Contrast(Colors.White, fill) >= 4.5 || Contrast(Colors.White, fill) >= Contrast(dark, fill) ? Colors.White : dark);
@@ -112,18 +113,6 @@ public static class Theme
             return key?.GetValue("AppsUseLightTheme") is 1;
         }
         catch { return false; }
-    }
-
-    static Color ReadWindowsAccent()
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\DWM");
-            if (key?.GetValue("AccentColor") is int abgr) return Color.FromRgb((byte)abgr, (byte)(abgr >> 8), (byte)(abgr >> 16));
-        }
-        catch { }
-        var glass = SystemParameters.WindowGlassColor;
-        return glass is { A: 0, R: 0, G: 0, B: 0 } ? Color.FromRgb(0x00, 0x78, 0xD4) : Color.FromRgb(glass.R, glass.G, glass.B);
     }
 
     static Color Mix(Color a, Color b, double amount) => Color.FromRgb((byte)Math.Round(a.R + (b.R - a.R) * amount),

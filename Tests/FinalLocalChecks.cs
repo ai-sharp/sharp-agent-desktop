@@ -14,9 +14,6 @@ static class FinalLocalChecks
         var project = Path.Combine(root, "final-project");
         Directory.CreateDirectory(project);
         var context = new ToolContext { WorkingDirectory = project, AppFolder = Path.Combine(root, "final-data") };
-        using var watcher = context.ProjectWatcher;
-        var source = Path.Combine(project, "Sample.cs");
-        File.WriteAllText(source, "class Sample { int Before() => 1; }");
         var word = Path.Combine(project, "note.docx");
         Package(word, new Dictionary<string, string>
         {
@@ -82,10 +79,7 @@ static class FinalLocalChecks
         Require(extracted.Status == "ready" && extracted.Text.Contains("PDF 1") && extracted.Text.Contains("Привет"), "PDF Flate and Unicode CMap");
         Require(LocalResearchEngine.Extract(csv, default).Text.Contains("quoted, name\tline one line two"), "quoted and multiline CSV");
         for (int i = 0; i < 220; i++) File.WriteAllText(Path.Combine(project, $"notes-{i:D3}.txt"), $"Fixture document {i} with independent content.");
-        watcher.Watch(context);
-        var original = await watcher.SnapshotAsync(project, default);
-        Require(original?.ContainsKey("Sample.cs") == true, "plain folder is indexed automatically");
-        Require((await Search(registry, "WordIndexUnique")).Contains("note.docx"), "automatic document FTS");
+        Require((await Search(registry, "WordIndexUnique")).Contains("note.docx"), "document FTS");
         Require((await Search(registry, "Привет")).Contains("PDF 1"), "PDF search reports page position");
         Require((await Search(registry, "YamlUnique")).Contains("service.endpoint") &&
             (await Search(registry, "JsonUnique")).Contains("$.service.endpoint[0]") &&
@@ -98,51 +92,15 @@ static class FinalLocalChecks
         Require(context.Snapshots.Read(note)?.Text == "VersionNew", "same-size same-timestamp write invalidates snapshot");
         Require((await Search(registry, "VersionNew")).Contains("notes.txt") && !(await Search(registry, "VersionOld")).Contains("notes.txt"),
             "changed text replaces indexed chunks");
-        var oldTime = File.GetLastWriteTimeUtc(source);
-        File.WriteAllText(source, "class Sample { int Update() => 2; }");
-        File.SetLastWriteTimeUtc(source, oldTime);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        while ((await watcher.SnapshotAsync(project, timeout.Token))?.GetValueOrDefault("Sample.cs")?.Syntax.Symbols.Any(symbol => symbol.Name == "Update") != true)
-            await Task.Delay(80, timeout.Token);
-        var removed = Path.Combine(project, "Removed.cs");
-        File.WriteAllText(removed, "class Removed {}\n");
-        watcher.Reconcile(project);
-        while ((await watcher.SnapshotAsync(project, timeout.Token))?.ContainsKey("Removed.cs") != true) await Task.Delay(80, timeout.Token);
-        File.Delete(removed);
-        watcher.Reconcile(project);
-        while ((await watcher.SnapshotAsync(project, timeout.Token))?.ContainsKey("Removed.cs") != false) await Task.Delay(80, timeout.Token);
         File.Move(note, Path.Combine(project, "moved.txt"));
         Require((await Search(registry, "VersionNew")).Contains("moved.txt"), "renamed document is searchable at the new path");
         File.Delete(Path.Combine(project, "moved.txt"));
         Require(!(await Search(registry, "VersionNew")).Contains("moved.txt"), "deleted document disappears");
-        var persisted = new AgentRunner(registry, new ChatStore(Path.Combine(root, "title-chats"), Path.Combine(root, "title-logs")));
-        await persisted.RunAsync("прочитай файл \"Sample.cs\"", [], "fixture", default);
-        Require(persisted.Api == null && persisted.Title?.Contains("Sample.cs") == true && persisted.History.Last()["content"]?.ToString().Contains("Update") == true,
-            "deterministic file read and title use no provider");
         UiLanguage.Current.Value.Apply(false);
         Require(registry.Definitions.Any(def => def?["function"]?["description"]?.ToString().StartsWith("Local source and document", StringComparison.Ordinal) == true),
             "tool schema follows language changes in the current registry");
-        await persisted.RunAsync("search documents for \"NotesUnique\"", [], "fixture", default);
-        Require(persisted.History.Last()["content"]?.ToString().Contains("Local results", StringComparison.Ordinal) == true, "EN search in the existing chat");
-        UiLanguage.Current.Value.Apply(true);
-        await persisted.RunAsync("найди в документах \"NotesUnique\"", [], "fixture", default);
-        Require(persisted.History.Last()["content"]?.ToString().Contains("Локальные результаты", StringComparison.Ordinal) == true, "RU search in the existing chat");
-        await CheckContractAsync(registry, root);
-        UiLanguage.Current.Value.Apply(false);
-    }
-
-    static async Task CheckContractAsync(ToolRegistry tools, string root)
-    {
-        using var provider = new IncompleteProvider();
-        var agent = new AgentRunner(tools, new ChatStore(Path.Combine(root, "contract-history"), root))
-            { Api = provider, IsTemporary = true, RussianLanguage = true };
-        await agent.SetWorkModeAsync(false);
-        await agent.RunAsync("Проверь обязательный файл.", [], "fixture", default);
-        var finish = agent.History.Last()["content"]?.ToString() ?? "";
-        Require(provider.Calls == 3 && finish.Contains("не подтверждено") && finish.Contains("failed") && !finish.Contains("SUCCESS"),
-            "mandatory failed contract vetoes false success and stops asking when evidence does not change");
         var absent = new JsonObject { ["checks"] = new JsonArray(new JsonObject { ["kind"] = "unit_tests" }) };
-        var checkedTests = await tools.ExecuteAsync(LocalContractEngine.Name, absent.ToJsonString(), null, default);
+        var checkedTests = await registry.ExecuteAsync(LocalContractEngine.Name, absent.ToJsonString(), null, default);
         Require(checkedTests.IsError && checkedTests.Output.Contains("not_verified"), "missing test evidence is unverified");
     }
 
@@ -184,26 +142,4 @@ static class FinalLocalChecks
         if (!condition) throw new InvalidOperationException(message);
     }
 
-    sealed class IncompleteProvider : IChatProvider
-    {
-        public int Calls { get; private set; }
-
-        public Task<List<ModelInfo>> ListModelsAsync(CancellationToken ct) => Task.FromResult<List<ModelInfo>>([]);
-        public Task<ChatResult> CompleteAsync(string model, IReadOnlyList<JsonNode> messages, JsonArray? tools, int? maxTokens,
-            string? effort, Action<string?, bool> reportText, Action<ModelProgress> reportProgress, CancellationToken ct,
-            bool callTools = true, Action<int, int>? retrying = null)
-        {
-            Calls++;
-            return Task.FromResult(Calls == 1 ? new ChatResult(new JsonObject
-            {
-                ["tool_calls"] = new JsonArray(new JsonObject
-                {
-                    ["id"] = "mandatory_check", ["type"] = "function",
-                    ["function"] = new JsonObject { ["name"] = "local_contract",
-                        ["arguments"] = """{"checks":[{"kind":"exists","path":"must-exist.txt"}]}""" },
-                }),
-            }, "tool_calls", null, null) : new ChatResult(new JsonObject { ["content"] = "SUCCESS" }, "stop", null, null));
-        }
-        public void Dispose() { }
-    }
 }

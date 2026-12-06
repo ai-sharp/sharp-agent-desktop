@@ -39,7 +39,7 @@
                     <ColumnDefinition x:Name="PreviewColumn" Width="0"/>
                 </Grid.ColumnDefinitions>
 
-                <Border x:Name="ChatModePicker" Panel.ZIndex="5" HorizontalAlignment="Center" CornerRadius="17" Background="{DynamicResource ChatModeTrack}" Margin="0,8,0,8">
+                <Border x:Name="ChatModePicker" Panel.ZIndex="5" HorizontalAlignment="Center" CornerRadius="6" Background="{DynamicResource ChatModeTrack}" Margin="0,8,0,8">
                     <Border.Effect>
                         <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.28"/>
                     </Border.Effect>
@@ -55,13 +55,13 @@
                                 <Setter Property="Cursor" Value="Hand"/>
                                 <Setter Property="Foreground" Value="{DynamicResource ChatModeText}"/>
                                 <Setter Property="HorizontalContentAlignment" Value="Center"/>
-                                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusPill}"/>
+                                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRect}"/>
                                 <Setter Property="Template">
                                     <Setter.Value>
                                         <ControlTemplate TargetType="ToggleButton">
                                             <Grid Background="Transparent">
-                                                <Border x:Name="Shadow" Background="{DynamicResource ChatModeShadow}" CornerRadius="17" Margin="0,0,-2,0" Visibility="Collapsed"/>
-                                                <Border x:Name="Selected" Background="{DynamicResource ChatModeSelected}" CornerRadius="17" Visibility="Collapsed"/>
+                                                <Border x:Name="Shadow" Background="{DynamicResource ChatModeShadow}" CornerRadius="6" Margin="0,0,-2,0" Visibility="Collapsed"/>
+                                                <Border x:Name="Selected" Background="{DynamicResource ChatModeSelected}" CornerRadius="6" Visibility="Collapsed"/>
                                                 <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
                                             </Grid>
                                             <ControlTemplate.Triggers>
@@ -90,7 +90,7 @@
                     <ToggleButton.Style>
                         <Style TargetType="ToggleButton" BasedOn="{StaticResource IconToggle}">
                             <Setter Property="Background" Value="{DynamicResource ChatModeTrack}"/>
-                            <Setter Property="Border.CornerRadius" Value="17"/>
+                            <Setter Property="Border.CornerRadius" Value="6"/>
                             <Setter Property="Cursor" Value="Hand"/>
                         </Style>
                     </ToggleButton.Style>
@@ -100,7 +100,7 @@
                     <Button.Style>
                         <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
                             <Setter Property="Background" Value="{DynamicResource ChatModeTrack}"/>
-                            <Setter Property="Border.CornerRadius" Value="17"/>
+                            <Setter Property="Border.CornerRadius" Value="6"/>
                         </Style>
                     </Button.Style>
                     <Path Width="16" Height="16" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3" StrokeLineJoin="Round" Data="M 4,2 L 12,2 L 12,14 L 8,11 L 4,14 Z"/>
@@ -122,7 +122,11 @@
                             <StackPanel x:Name="ChatStickyPanel"/>
                         </ScrollViewer>
                     </Expander>
-                    <Button x:Name="ScrollDownButton" Style="{StaticResource FloatButton}" Content="&#xE74B;" VerticalAlignment="Bottom" Margin="0,0,0,12" Visibility="Collapsed" AutomationProperties.Name="{ui:Localized 'К последнему сообщению', 'Jump to latest message'}" Click="ScrollDown_Click"/>
+                    <Button x:Name="ScrollDownButton" Style="{StaticResource FloatButton}" Content="&#xE74B;" VerticalAlignment="Bottom" Margin="0,0,0,12" Visibility="Collapsed" AutomationProperties.Name="{ui:Localized 'К последнему сообщению', 'Jump to latest message'}" Click="ScrollDown_Click">
+                        <Button.RenderTransform>
+                            <TranslateTransform x:Name="ScrollDownTalkOffset"/>
+                        </Button.RenderTransform>
+                    </Button>
                 </Grid>
                 <Grid x:Name="ChatSkeleton" Grid.RowSpan="3" MaxWidth="736" Margin="24,17,24,0" VerticalAlignment="Top" Visibility="Collapsed" IsHitTestVisible="False">
                     <Grid.ColumnDefinitions>
@@ -138,7 +142,7 @@
                     <Border Grid.Row="1" Style="{StaticResource SkeletonBar}"/>
                 </Grid>
 
-                <Grid x:Name="ComposerHost" Grid.Row="2" ClipToBounds="True">
+                <Grid x:Name="ComposerHost" Grid.Row="2" ClipToBounds="True" SizeChanged="ComposerHost_SizeChanged">
                 <StackPanel x:Name="ComposerPanel" MaxWidth="736" Margin="24,0,24,19" SizeChanged="ComposerPanel_SizeChanged">
                     <TextBlock x:Name="ComposerIntro" HorizontalAlignment="Center" Foreground="{DynamicResource TextSoft}" FontSize="25" FontWeight="Normal" TextWrapping="Wrap" TextAlignment="Center">
                         <TextBlock.Style>
@@ -168,9 +172,20 @@
                             ToolTip="{ui:Localized 'Прервать ответ и продолжить говорить', 'Interrupt the reply and continue speaking'}"
                             AutomationProperties.Name="{ui:Localized 'Продолжить говорить', 'Continue speaking'}">
                         <Button.RenderTransform>
-                            <ScaleTransform x:Name="TalkScale"/>
+                            <TransformGroup>
+                                <ScaleTransform x:Name="TalkScale"/>
+                                <ScaleTransform x:Name="TalkDockScale"/>
+                                <TranslateTransform x:Name="TalkDockOffset"/>
+                            </TransformGroup>
                         </Button.RenderTransform>
                         <ui:VoiceWave x:Name="TalkWave" Centered="True" Width="76" Height="106"/>
+                    </Button>
+
+                    <Button x:Name="TalkChangesPill" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Center"
+                            Margin="0,0,0,10" Padding="12,5" Visibility="Collapsed" Click="ChangesPill_Click">
+                        <Button.RenderTransform>
+                            <TranslateTransform X="{Binding X, ElementName=TalkDockOffset}"/>
+                        </Button.RenderTransform>
                     </Button>
 
                     <!-- The strip runs under the box's rounded top edge -->
@@ -192,17 +207,18 @@
                                         <ContextMenu>
                                             <MenuItem Header="{ui:Localized 'Выбрать другую папку…', 'Choose another folder…'}" Click="FolderButton_Click"/>
                                             <MenuItem Header="{ui:Localized 'Открыть в Проводнике', 'Open in File Explorer'}" InputGestureText="Ctrl+Shift+O" Click="OpenWorkDir_Click"/>
+                                            <MenuItem Header="{ui:Localized 'Использовать папку сервера', 'Use server workspace'}" Click="UseServerWorkDir_Click"/>
                                         </ContextMenu>
                                     </Button.ContextMenu>
                                 </Button>
                             </StackPanel>
-                            <WrapPanel x:Name="NextActionPanel" Margin="6,0,0,4" Visibility="Collapsed" AutomationProperties.Name="{ui:Localized 'Следующие действия', 'Next actions'}"/>
+                            <ui:NextActionPanel x:Name="NextActionPanel" Margin="6,0,0,4" Visibility="Collapsed" AutomationProperties.Name="{ui:Localized 'Следующие действия', 'Next actions'}"/>
                         </DockPanel>
                     </Border>
 
                     <Grid>
                         <Border x:Name="ComposerBackdrop" Background="{DynamicResource Bg}" IsHitTestVisible="False"/>
-                        <Border x:Name="Composer" Background="{DynamicResource ComposerBg}" BorderBrush="{DynamicResource ComposerLine}" BorderThickness="1" CornerRadius="18" MinHeight="98" Padding="8,12,8,8" SizeChanged="Composer_SizeChanged">
+                        <Border x:Name="Composer" Background="{DynamicResource ComposerBg}" BorderBrush="{DynamicResource ComposerLine}" BorderThickness="1" CornerRadius="6" MinHeight="98" Padding="8,12,8,8" SizeChanged="Composer_SizeChanged">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
@@ -236,11 +252,11 @@
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <Button x:Name="AttachButton" Style="{StaticResource IconButton}" Content="&#xE710;" ToolTip="{ui:Localized 'Прикрепить файлы (Ctrl+O). Правая кнопка — прикрепить папку', 'Attach files (Ctrl+O). Right-click to attach a folder'}" AutomationProperties.Name="{ui:Localized 'Прикрепить файлы', 'Attach files'}" Click="Attach_Click">
+                                    <Button x:Name="AttachButton" Style="{StaticResource IconButton}" Content="&#xE710;" ToolTip="{ui:Localized 'Прикрепить файлы (Ctrl+O). Правая кнопка — другие действия', 'Attach files (Ctrl+O). Right-click for more actions'}" AutomationProperties.Name="{ui:Localized 'Прикрепить файлы', 'Attach files'}" Click="Attach_Click">
                                         <Button.ContextMenu>
                                             <ContextMenu>
                                                 <MenuItem Header="{ui:Localized 'Прикрепить файлы…', 'Attach files…'}" InputGestureText="Ctrl+O" Click="Attach_Click"/>
-                                                <MenuItem Header="{ui:Localized 'Прикрепить папку…', 'Attach a folder…'}" Click="AttachFolder_Click"/>
+                                                <MenuItem x:Name="SendExtraTaskMenuItem" Header="{ui:Localized 'Отправить как доп. задачу', 'Send as additional task'}" IsEnabled="False" Click="SendExtraTask_Click"/>
                                             </ContextMenu>
                                         </Button.ContextMenu>
                                     </Button>
@@ -252,8 +268,10 @@
                                     </Button>
                                     <Button x:Name="MicButton" Grid.Column="3" Style="{StaticResource IconButton}" Content="&#xE720;" Margin="0,0,4,0" ToolTip="{ui:Localized 'Голосовой ввод: текст появится в поле, но не отправится сам', 'Dictate a draft without sending it'}" AutomationProperties.Name="{ui:Localized 'Голосовой ввод', 'Voice input'}" Click="Mic_Click"/>
                                     <StackPanel Grid.Column="4" Orientation="Horizontal">
-                                        <Button x:Name="StopButton" Style="{StaticResource SendButton}" Content="Stop" ContentTemplate="{StaticResource TaskStopIcon}" ToolTip="{ui:Localized 'Остановить агента (Esc)', 'Stop agent (Esc)'}" AutomationProperties.Name="{ui:Localized 'Остановить агента', 'Stop agent'}" Click="Stop_Click" Visibility="Collapsed"/>
-                                        <Button x:Name="SendButton" Style="{StaticResource SendButton}" Content="&#xE74A;" ToolTip="{ui:Localized 'Отправить (Enter). Новая строка — Shift+Enter', 'Send (Enter). New line: Shift+Enter'}" AutomationProperties.Name="{ui:Localized 'Отправить', 'Send'}" IsEnabled="False" Click="Send_Click"/>
+                                        <Button x:Name="StopButton" Style="{StaticResource InputActionButton}" Content="Stop" ContentTemplate="{StaticResource TaskStopIcon}" ToolTip="{ui:Localized 'Остановить агента (Esc)', 'Stop agent (Esc)'}" AutomationProperties.Name="{ui:Localized 'Остановить агента', 'Stop agent'}" Click="Stop_Click" Visibility="Collapsed"/>
+                                        <ToggleButton x:Name="TalkSpeakerButton" Style="{StaticResource IconToggle}" Visibility="Collapsed" Margin="0,0,4,0" Click="TalkSpeaker_Click"/>
+                                        <ToggleButton x:Name="TalkMicrophoneButton" Style="{StaticResource IconToggle}" Visibility="Collapsed" Margin="0,0,4,0" Click="TalkMicrophone_Click"/>
+                                        <Button x:Name="SendButton" Style="{StaticResource InputActionButton}" Content="&#xE74A;" ToolTip="{ui:Localized 'Отправить (Enter). Новая строка — Shift+Enter', 'Send (Enter). New line: Shift+Enter'}" AutomationProperties.Name="{ui:Localized 'Отправить', 'Send'}" IsEnabled="False" Click="Send_Click"/>
                                     </StackPanel>
                                 </Grid>
                             </Grid>
@@ -280,74 +298,6 @@
                     </Border>
                 </DockPanel>
                 <GridSplitter x:Name="PreviewSplitter" Grid.RowSpan="3" Grid.Column="1" Panel.ZIndex="11" Width="6" HorizontalAlignment="Left" Background="Transparent" ResizeBehavior="PreviousAndCurrent" Visibility="Collapsed" ToolTip="{ui:Localized 'Изменить ширину панели', 'Resize panel'}" AutomationProperties.Name="{ui:Localized 'Изменить ширину панели', 'Resize panel'}" DragCompleted="PreviewSplitter_DragCompleted" KeyUp="PreviewSplitter_KeyUp"/>
-                <Border x:Name="BrowserPane" Grid.RowSpan="3" Grid.Column="1" Panel.ZIndex="10" Visibility="Collapsed"
-                        Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1,0,0,0">
-                    <Border.Resources>
-                        <!-- A tab's close button shows on the current tab and on hover -->
-                        <Style x:Key="BrowserTabClose" TargetType="Button" BasedOn="{StaticResource IconButton}">
-                            <Setter Property="Width" Value="20"/>
-                            <Setter Property="Height" Value="20"/>
-                            <Setter Property="FontSize" Value="10"/>
-                            <Setter Property="Margin" Value="4,0,0,0"/>
-                            <Setter Property="Content" Value="{x:Static ui:Glyphs.Cancel}"/>
-                            <Setter Property="ToolTip" Value="{ui:Localized 'Закрыть вкладку', 'Close tab'}"/>
-                            <Setter Property="AutomationProperties.Name" Value="{ui:Localized 'Закрыть вкладку', 'Close tab'}"/>
-                            <Setter Property="Visibility" Value="Hidden"/>
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=RadioButton}}" Value="True">
-                                    <Setter Property="Visibility" Value="Visible"/>
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=RadioButton}}" Value="True">
-                                    <Setter Property="Visibility" Value="Visible"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Border.Resources>
-                    <Grid>
-                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-                        <DockPanel Height="44" Margin="8,0">
-                            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="{x:Static ui:Glyphs.Cancel}" Click="BrowserClose_Click" ToolTip="{ui:Localized 'Закрыть браузер', 'Close browser'}" AutomationProperties.Name="{ui:Localized 'Закрыть браузер', 'Close browser'}"/>
-                            <Button x:Name="BrowserExpand" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="{x:Static ui:Glyphs.FullScreen}" Click="BrowserExpand_Click" ToolTip="{Binding (AutomationProperties.Name), RelativeSource={RelativeSource Self}}" AutomationProperties.Name="{ui:Localized 'Развернуть браузер', 'Expand browser'}"/>
-                            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,0,8,0">
-                                <StackPanel Orientation="Horizontal">
-                                    <StackPanel x:Name="BrowserTabs" Orientation="Horizontal" VerticalAlignment="Center"/>
-                                    <Button Style="{StaticResource IconButton}" Content="&#xE710;" Margin="2,0,0,0" Click="BrowserNew_Click" ToolTip="{ui:Localized 'Новая вкладка', 'New tab'}" AutomationProperties.Name="{ui:Localized 'Новая вкладка', 'New tab'}"/>
-                                </StackPanel>
-                            </ScrollViewer>
-                        </DockPanel>
-                        <DockPanel x:Name="BrowserToolbar" Grid.Row="1" Margin="8,0,8,8">
-                            <StackPanel x:Name="BrowserNavigation" Orientation="Horizontal" DockPanel.Dock="Left">
-                                <Button x:Name="BrowserBack" Style="{StaticResource IconButton}" Content="&#xE72B;" Click="BrowserBack_Click" AutomationProperties.Name="{ui:Localized 'Назад', 'Back'}"/>
-                                <Button x:Name="BrowserForward" Style="{StaticResource IconButton}" Content="&#xE72A;" Click="BrowserForward_Click" AutomationProperties.Name="{ui:Localized 'Вперёд', 'Forward'}"/>
-                                <Button Style="{StaticResource IconButton}" Content="{x:Static ui:Glyphs.Refresh}" Click="BrowserReload_Click" AutomationProperties.Name="{ui:Localized 'Обновить страницу', 'Reload page'}"/>
-                            </StackPanel>
-                            <Button x:Name="BrowserNetworkButton" DockPanel.Dock="Left" Style="{StaticResource IconButton}" Content="{x:Static ui:Glyphs.Globe}" Margin="0,0,8,0" Click="BrowserNetwork_Click" AutomationProperties.Name="{ui:Localized 'Настройки сети', 'Network settings'}"/>
-                            <Grid>
-                                <TextBox x:Name="BrowserAddress" Style="{StaticResource FieldTextBox}" KeyDown="BrowserAddress_KeyDown" AutomationProperties.Name="{ui:Localized 'Адрес или поисковый запрос', 'Address or search query'}"/>
-                                <TextBlock Text="{ui:Localized 'Поиск или адрес сайта', 'Search or enter an address'}" IsHitTestVisible="False" VerticalAlignment="Center" Margin="13,0" Foreground="{DynamicResource TextDim}">
-                                    <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers>
-                                        <DataTrigger Binding="{Binding Text, ElementName=BrowserAddress}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger>
-                                    </Style.Triggers></Style></TextBlock.Style>
-                                </TextBlock>
-                            </Grid>
-                        </DockPanel>
-                        <Grid x:Name="BrowserPages" Grid.Row="2">
-                            <Grid.Style><Style TargetType="Grid"><Style.Triggers>
-                                <DataTrigger Binding="{Binding Visibility, ElementName=SidebarShade}" Value="Visible"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
-                                <DataTrigger Binding="{Binding Visibility, ElementName=PictureOverlay}" Value="Visible"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
-                                <DataTrigger Binding="{Binding Visibility, ElementName=FlyoutLayer}" Value="Visible"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
-                                <DataTrigger Binding="{Binding Visibility, ElementName=SearchLayer}" Value="Visible"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
-                                <DataTrigger Binding="{Binding Visibility, ElementName=DropOverlay}" Value="Visible"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
-                                <DataTrigger Binding="{Binding Visibility, ElementName=DialogDim}" Value="Visible"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
-                            </Style.Triggers></Style></Grid.Style>
-                        </Grid>
-                        <StackPanel x:Name="BrowserErrorView" Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="360" Margin="16" Visibility="Collapsed">
-                            <TextBlock Text="{x:Static ui:Glyphs.Globe}" FontFamily="{StaticResource IconFont}" FontSize="28" HorizontalAlignment="Center" Foreground="{DynamicResource TextMuted}"/>
-                            <TextBlock x:Name="BrowserError" FontWeight="SemiBold" TextWrapping="Wrap" TextAlignment="Center" Margin="0,12,0,16"/>
-                            <Button Content="{ui:Localized 'Обновить страницу', 'Reload page'}" HorizontalAlignment="Center" Click="BrowserReload_Click" AutomationProperties.Name="{ui:Localized 'Обновить страницу', 'Reload page'}"/>
-                        </StackPanel>
-                    </Grid>
-                </Border>
                 <Border x:Name="SubagentsWorkspace" Grid.RowSpan="3" Grid.Column="1" Panel.ZIndex="10" Visibility="Collapsed" Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" AutomationProperties.Name="{ui:Localized 'Панель субагентов', 'Subagents panel'}">
                     <DockPanel>
                         <DockPanel DockPanel.Dock="Top" Height="44" Margin="16,0,8,0">
@@ -390,9 +340,6 @@
                     </StackPanel>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal">
-                    <Grid Visibility="{Binding Visibility, ElementName=WorkArea}">
-                        <Button x:Name="SubagentsOpenButton" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Content="{ui:Localized 'Субагенты', 'Subagents'}" Visibility="Collapsed" Click="SubagentsOpen_Click" AutomationProperties.Name="{ui:Localized 'Открыть панель субагентов', 'Open subagents panel'}"/>
-                    </Grid>
                     <Button Style="{StaticResource CaptionButton}" Content="&#xE921;" AutomationProperties.Name="{ui:Localized 'Свернуть', 'Minimize'}" Click="Minimize_Click"/>
                     <Button x:Name="MaxButton" Style="{StaticResource CaptionButton}" Content="&#xE922;" AutomationProperties.Name="{ui:Localized 'Развернуть', 'Maximize'}" Click="Maximize_Click"/>
                     <Button Style="{StaticResource CaptionCloseButton}" Content="&#xE8BB;" AutomationProperties.Name="{ui:Localized 'Закрыть окно', 'Close window'}" Click="Close_Click"/>
@@ -421,37 +368,27 @@
                         <ColumnDefinition/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Orientation="Horizontal" Height="34" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" Visibility="{Binding Visibility, ElementName=GitBranchButton}" VerticalAlignment="Center" Margin="0,0,8,0">
-                            <Button x:Name="GitBranchButton" Style="{StaticResource GhostButton}" Height="26" Padding="6,0" Visibility="Collapsed" Click="GitBranch_Click">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Path Width="12" Height="12" Stretch="Uniform" Stroke="{DynamicResource TextSoft}" StrokeThickness="1.2" Data="M 3,4 A 1.5,1.5 0 1 1 3,1 A 1.5,1.5 0 1 1 3,4 M 3,12 A 1.5,1.5 0 1 1 3,9 A 1.5,1.5 0 1 1 3,12 M 10,4 A 1.5,1.5 0 1 1 10,1 A 1.5,1.5 0 1 1 10,4 M 3,4 V 9 M 10,4 C 10,8 3,5 3,9"/>
-                                    <TextBlock x:Name="GitBranchText" MaxWidth="122" Margin="6,0,0,0" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE70D;" FontSize="9" Foreground="{DynamicResource TextSoft}" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </Button>
-                            <Border Width="1" Height="16" Background="{DynamicResource Line}" Margin="6,0,0,0"/>
-                        </StackPanel>
-                        <TextBlock x:Name="RuntimeStatus" FontSize="12" Foreground="{DynamicResource TextSoft}" VerticalAlignment="Center" Margin="6,0,10,0"
-                                   ToolTip="{ui:Localized 'Версия среды выполнения Sharp Agent', 'Sharp Agent runtime version'}"/>
-                        <Border Width="1" Height="16" Background="{DynamicResource Line}"/>
-                        <TextBlock FontFamily="{StaticResource IconFont}" Text="{x:Static ui:Glyphs.Laptop}" FontSize="14" Foreground="{DynamicResource TextSoft}" VerticalAlignment="Center" Margin="10,0,6,0"/>
+                        <TextBlock FontFamily="{StaticResource IconFont}" Text="{x:Static ui:Glyphs.Laptop}" FontSize="14" Foreground="{DynamicResource TextSoft}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                         <TextBlock x:Name="PlatformStatus" FontSize="12" Foreground="{DynamicResource TextSoft}" VerticalAlignment="Center" Margin="0,0,8,0"
                                    ToolTip="{ui:Localized 'Операционная система и архитектура', 'Operating system and architecture'}"/>
                     </StackPanel>
                     <Grid x:Name="StatusActions" Grid.Column="1" Height="34" HorizontalAlignment="Right">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <Button x:Name="ExtraTasksButton" Style="{StaticResource GhostButton}" Background="{DynamicResource Fill}" Height="26" Padding="8,0" IsEnabled="False" Click="ExtraTasks_Click"
+                        <Button x:Name="ExtraTasksButton" Style="{StaticResource GhostButton}" Background="{DynamicResource Fill}" Height="26" Padding="8,0" Visibility="Collapsed" Click="ExtraTasks_Click"
                                 AutomationProperties.Name="{ui:Localized 'Дополнительные задачи', 'Additional tasks'}">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xEA8F;" FontSize="14" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                 <TextBlock x:Name="ExtraTasksText" Text="{ui:Localized 'Доп. задачи · 0', 'Additional tasks · 0'}" FontSize="12" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
-                        <Button x:Name="ModelButton" Grid.Column="1" Style="{StaticResource GhostButton}" Background="{DynamicResource Fill}" Height="26" MaxWidth="330" FontSize="12"
+                        <Button x:Name="SubagentsOpenButton" Grid.Column="1" Style="{StaticResource GhostButton}" Background="{DynamicResource Fill}" Height="26" Margin="6,0,0,0" FontSize="12"
+                                Content="{ui:Localized 'Субагенты', 'Subagents'}" Visibility="Collapsed" Click="SubagentsOpen_Click" AutomationProperties.Name="{ui:Localized 'Открыть панель субагентов', 'Open subagents panel'}"/>
+                        <Button x:Name="ModelButton" Grid.Column="2" Style="{StaticResource GhostButton}" Background="{DynamicResource Fill}" Height="26" MaxWidth="330" FontSize="12"
                                 HorizontalContentAlignment="Stretch" Margin="6,0,0,0" AutomationProperties.Name="{ui:Localized 'Модель и усилие', 'Model and reasoning effort'}" Click="ModelButton_Click">
                             <DockPanel>
                                 <TextBlock DockPanel.Dock="Right" FontFamily="{StaticResource IconFont}" Text="&#xE70D;" FontSize="9" Margin="6,1,0,0" VerticalAlignment="Center"/>
@@ -462,15 +399,12 @@
                                 </Grid>
                             </DockPanel>
                         </Button>
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                             <Border Width="1" Height="16" Background="{DynamicResource Line}" Margin="10,0,2,0"/>
                             <Button x:Name="ContextButton" Style="{StaticResource GhostButton}" Height="26" FontSize="12" Padding="8,0,4,0" Click="Context_Click"
                                     ToolTip="{ui:Localized 'Контекст и расход токенов (Ctrl+B)', 'Context and token usage (Ctrl+B)'}"
                                     AutomationProperties.Name="{Binding Text, ElementName=ContextStatusText}" AutomationProperties.HelpText="{ui:Localized 'Открыть сведения о расходе токенов', 'Open token usage details'}">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock x:Name="ContextStatusText" Text="{ui:Localized 'Контекст: —', 'Context: —'}" VerticalAlignment="Center"/>
-                                    <ProgressBar x:Name="ContextStatusMeter" Style="{StaticResource Meter}" Foreground="{DynamicResource AccentText}" Maximum="1" Width="56" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                                </StackPanel>
+                                <TextBlock x:Name="ContextStatusText" Text="{ui:Localized 'Токены чата · 0', 'Chat tokens · 0'}" VerticalAlignment="Center"/>
                             </Button>
                         </StackPanel>
                     </Grid>
@@ -536,9 +470,6 @@
                             </StackPanel>
                             <Button.ContextMenu>
                                 <ContextMenu x:Name="MoreMenu">
-                                    <MenuItem Header="{ui:Localized 'Браузер', 'Browser'}" Click="BrowserOpen_Click">
-                                        <MenuItem.Icon><TextBlock FontFamily="{StaticResource IconFont}" FontSize="16" Text="&#xE774;"/></MenuItem.Icon>
-                                    </MenuItem>
                                     <MenuItem Header="{ui:Localized 'Компактный режим', 'Compact mode'}" Click="CompactMode_Click">
                                         <MenuItem.Icon><TextBlock FontFamily="{StaticResource IconFont}" FontSize="16" Text="&#xE73F;"/></MenuItem.Icon>
                                     </MenuItem>
@@ -652,22 +583,10 @@
                                 <TextBlock Text="{ui:Localized 'Провайдеры', 'Providers'}" Margin="12,0,0,0" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
-                        <Button Style="{StaticResource SettingsNavItem}" CommandParameter="SettingsAgent" Click="SettingsNav_Click" AutomationProperties.Name="{ui:Localized 'Агент', 'Agent'}">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE99A;" FontSize="16" VerticalAlignment="Center"/>
-                                <TextBlock Text="{ui:Localized 'Агент', 'Agent'}" Margin="12,0,0,0" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </Button>
                         <Button Style="{StaticResource SettingsNavItem}" CommandParameter="SettingsNetwork" Click="SettingsNav_Click" AutomationProperties.Name="{ui:Localized 'Сеть', 'Network'}">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE774;" FontSize="16" VerticalAlignment="Center"/>
                                 <TextBlock Text="{ui:Localized 'Сеть', 'Network'}" Margin="12,0,0,0" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </Button>
-                        <Button Style="{StaticResource SettingsNavItem}" CommandParameter="SettingsLimits" Click="SettingsNav_Click" AutomationProperties.Name="{ui:Localized 'Лимиты', 'Limits'}">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xEC4A;" FontSize="16" VerticalAlignment="Center"/>
-                                <TextBlock Text="{ui:Localized 'Лимиты', 'Limits'}" Margin="12,0,0,0" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
                     </StackPanel>
@@ -698,33 +617,6 @@
                                             <TextBlock Text="{ui:Localized 'Размер текста', 'Text size'}" VerticalAlignment="Center"/>
                                         </DockPanel>
                                     </Border>
-                                    <Border Style="{StaticResource SettingsRow}">
-                                        <DockPanel>
-                                            <ToggleButton x:Name="AutoChatTitlesToggle" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" AutomationProperties.Name="{ui:Localized 'Автоматически называть чаты', 'Automatically name chats'}"/>
-                                            <StackPanel Style="{StaticResource RowText}">
-                                                <TextBlock Text="{ui:Localized 'Автоматически называть чаты', 'Automatically name chats'}"/>
-                                                <TextBlock Style="{StaticResource RowHint}" Text="{ui:Localized 'Если выключено, новый чат получает название из первого сообщения.', 'When off, new chats use their first message as the title.'}"/>
-                                            </StackPanel>
-                                        </DockPanel>
-                                    </Border>
-                                    <Border Style="{StaticResource SettingsRow}">
-                                        <DockPanel>
-                                            <ToggleButton x:Name="SuggestNextActionsToggle" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" AutomationProperties.Name="{ui:Localized 'Быстрые предложения', 'Follow-up suggestions'}"/>
-                                            <StackPanel Style="{StaticResource RowText}">
-                                                <TextBlock Text="{ui:Localized 'Быстрые предложения', 'Follow-up suggestions'}"/>
-                                                <TextBlock Style="{StaticResource RowHint}" Text="{ui:Localized 'До трёх кнопок над полем ввода после ответа в режиме «Работа».', 'Up to three buttons above the input after a reply in Work mode.'}"/>
-                                            </StackPanel>
-                                        </DockPanel>
-                                    </Border>
-                                    <Border Style="{StaticResource SettingsRow}">
-                                        <DockPanel>
-                                            <ToggleButton x:Name="ComputerUseToggle" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" ToolTip="{ui:Localized 'Агент запускает программы, нажимает кнопки, вводит текст и проверяет работу приложений по дереву элементов и скриншотам', 'The agent launches apps, clicks controls, types, and checks results using the UI tree and screenshots'}" AutomationProperties.Name="{ui:Localized 'Управление компьютером', 'Computer use'}"/>
-                                            <StackPanel Style="{StaticResource RowText}">
-                                                <TextBlock Text="{ui:Localized 'Управление компьютером', 'Computer use'}"/>
-                                                <TextBlock Style="{StaticResource RowHint}" Text="{ui:Localized 'Скриншоты расходуют много токенов: агент смотрит их, только когда дерева элементов недостаточно. В режиме песочницы недоступно.', 'The agent uses screenshots only when the UI tree is insufficient, since screenshots use many tokens. Unavailable in sandbox mode.'}"/>
-                                            </StackPanel>
-                                        </DockPanel>
-                                    </Border>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -737,75 +629,28 @@
                                             <Button x:Name="ProviderButton" Style="{StaticResource RowDropdown}" Click="ProviderButton_Click" AutomationProperties.Name="{ui:Localized 'Провайдер', 'Provider'}"/>
                                             <StackPanel Style="{StaticResource RowText}">
                                                 <TextBlock Text="{ui:Localized 'Провайдер', 'Provider'}"/>
-                                                <TextBlock x:Name="ProviderKeysHint" Style="{StaticResource RowHint}">
-                                                    <Hyperlink x:Name="ProviderKeysLink" RequestNavigate="KeyLink_RequestNavigate"><Run Text="{ui:Localized 'Открыть страницу ключей', 'Open API keys page'}"/></Hyperlink>
-                                                </TextBlock>
                                             </StackPanel>
                                         </DockPanel>
                                     </Border>
 
-                                    <Border x:Name="KeyPanel" Style="{StaticResource SettingsRow}">
+                                    <Border x:Name="ProviderSetupPanel" Style="{StaticResource SettingsRow}" Visibility="Collapsed">
                                         <StackPanel>
-                                            <TextBlock x:Name="KeyLabel" Text="{ui:Localized 'API-ключ', 'API key'}"/>
+                                            <TextBlock x:Name="ProviderSetupLabel"/>
                                             <DockPanel Margin="0,8,0,0">
-                                                <ToggleButton x:Name="ShowKeyToggle" DockPanel.Dock="Right" Style="{StaticResource IconToggle}" Content="&#xE890;" Margin="8,0,0,0" ToolTip="{ui:Localized 'Показать или скрыть ключ', 'Show or hide API key'}" AutomationProperties.Name="{ui:Localized 'Показать ключ', 'Show API key'}" Checked="ShowKey_Changed" Unchecked="ShowKey_Changed"/>
-                                                <Grid>
-                                                    <PasswordBox x:Name="KeyPasswordBox" PasswordChanged="ConnectionFieldChanged" Style="{StaticResource FieldPasswordBox}" AutomationProperties.Name="{ui:Localized 'API-ключ', 'API key'}"/>
-                                                    <TextBox x:Name="KeyTextBox" TextChanged="ConnectionFieldChanged" Style="{StaticResource FieldTextBox}" Visibility="Collapsed" AutomationProperties.Name="{ui:Localized 'API-ключ', 'API key'}"/>
-                                                </Grid>
+                                                <Button x:Name="SaveProviderKeyButton" DockPanel.Dock="Right" Margin="8,0,0,0"
+                                                        Content="{ui:Localized 'Подключить', 'Connect'}" Style="{StaticResource PrimaryButton}" Click="ConfigureProvider_Click"/>
+                                                <PasswordBox x:Name="ProviderSetupKey" Style="{StaticResource FieldPasswordBox}" MaxLength="1024"
+                                                             AutomationProperties.Name="{ui:Localized 'API-ключ', 'API key'}"/>
                                             </DockPanel>
-                                            <TextBlock x:Name="KeyHint" Style="{StaticResource FieldHint}" Margin="0,8,0,0"/>
+                                            <Button x:Name="UseSavedProviderKeyButton" HorizontalAlignment="Left" Margin="0,8,0,0" Visibility="Collapsed"
+                                                    Content="{ui:Localized 'Подключить сохранённым ключом', 'Connect with the saved key'}" Click="UseSavedProviderKey_Click"/>
                                         </StackPanel>
                                     </Border>
-
-                                    <Border x:Name="ChatGptPanel" Style="{StaticResource SettingsRow}" Visibility="Collapsed">
-                                        <StackPanel>
-                                            <DockPanel>
-                                                <Button x:Name="ChatGptAccountButton" Style="{StaticResource RowDropdown}" Visibility="Collapsed" Click="ChatGptAccountButton_Click"/>
-                                                <StackPanel Style="{StaticResource RowText}">
-                                                    <TextBlock Text="{ui:Localized 'Аккаунт ChatGPT', 'ChatGPT account'}"/>
-                                                    <TextBlock x:Name="ChatGptPlan" Style="{StaticResource RowStatus}"/>
-                                                </StackPanel>
-                                            </DockPanel>
-                                            <WrapPanel Margin="0,12,0,0">
-                                                <Button x:Name="ChatGptSignInButton" Style="{StaticResource PrimaryButton}" Content="{ui:Localized 'Продолжить с ChatGPT', 'Continue with ChatGPT'}" Margin="0,0,8,0" AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}" Click="ChatGptSignIn_Click"/>
-                                                <Button x:Name="ChatGptCancelButton" Content="{ui:Localized 'Отменить вход', 'Cancel sign-in'}" Visibility="Collapsed" Click="ChatGptCancel_Click"/>
-                                                <Button x:Name="ChatGptSignOutButton" Content="{ui:Localized 'Выйти', 'Sign out'}" Visibility="Collapsed" AutomationProperties.Name="{ui:Localized 'Выйти из ChatGPT', 'Sign out of ChatGPT'}" Click="ChatGptSignOut_Click"/>
-                                            </WrapPanel>
-                                            <TextBlock x:Name="ChatGptHint" Style="{StaticResource RowStatus}"/>
-                                        </StackPanel>
-                                    </Border>
-
                                     <Border Style="{StaticResource SettingsRow}">
                                         <DockPanel>
-                                            <Button x:Name="ImageSourceButton" Style="{StaticResource RowDropdown}" Click="ImageSourceButton_Click" AutomationProperties.Name="{ui:Localized 'Провайдер изображений', 'Image provider'}"/>
-                                            <TextBlock Text="{ui:Localized 'Провайдер изображений', 'Image provider'}" VerticalAlignment="Center"/>
-                                        </DockPanel>
-                                    </Border>
-
-                                    <Border Style="{StaticResource SettingsRow}">
-                                        <DockPanel>
-                                            <Button x:Name="ImageModelButton" Style="{StaticResource RowDropdown}" Click="ImageModelButton_Click" AutomationProperties.Name="{ui:Localized 'Модель для изображений', 'Image model'}"/>
-                                            <StackPanel Style="{StaticResource RowText}">
-                                                <TextBlock Text="{ui:Localized 'Модель для изображений', 'Image model'}"/>
-                                                <TextBlock x:Name="ImageModelHint" Style="{StaticResource RowHint}"/>
-                                            </StackPanel>
-                                        </DockPanel>
-                                    </Border>
-
-                                    <Border x:Name="TookenPanel" Style="{StaticResource SettingsRow}">
-                                        <StackPanel>
-                                            <TextBlock Text="{ui:Localized 'Адрес API', 'API address'}"/>
-                                            <TextBox x:Name="BaseUrlBox" TextChanged="ConnectionFieldChanged" Style="{StaticResource FieldTextBox}" Margin="0,8,0,0" AutomationProperties.Name="{ui:Localized 'Адрес API', 'API address'}"/>
-                                            <TextBlock Style="{StaticResource FieldHint}" Margin="0,8,0,0" Text="{ui:Localized 'Обычно менять не нужно.', 'Usually you can leave this unchanged.'}"/>
-                                        </StackPanel>
-                                    </Border>
-
-                                    <Border Style="{StaticResource SettingsRow}">
-                                        <DockPanel>
-                                            <Button x:Name="TestKeyButton" Content="{ui:Localized 'Проверить API-ключ', 'Check API key'}" VerticalAlignment="Top" Click="TestKey_Click" ToolTip="{ui:Localized 'Запросить список моделей у выбранного провайдера', 'Request the model list from the selected provider'}" AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"/>
+                                            <Button x:Name="TestKeyButton" Content="{ui:Localized 'Проверить подключение', 'Check connection'}" VerticalAlignment="Top" Click="TestKey_Click" ToolTip="{ui:Localized 'Запросить список моделей у сервера', 'Request the model list from the server'}" AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}"/>
                                             <TextBlock x:Name="TestKeyIcon" FontFamily="{StaticResource IconFont}" Margin="12,7,0,0"/>
-                                            <TextBlock x:Name="TestKeyResult" FontSize="13" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                            <TextBlock x:Name="TestKeyResult" FontSize="13" VerticalAlignment="Center" Margin="8,0,0,0" TextWrapping="Wrap"/>
                                         </DockPanel>
                                     </Border>
                                 </StackPanel>
@@ -827,6 +672,14 @@
                                             <Button x:Name="VoiceRecognitionButton" Style="{StaticResource VoiceDropdown}" Click="VoiceOption_Click"
                                                     AutomationProperties.Name="{ui:Localized 'Язык распознавания', 'Recognition language'}"/>
                                             <TextBlock VerticalAlignment="Center" Margin="0,0,8,0" Text="{ui:Localized 'Язык распознавания', 'Recognition language'}"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="0,0,0,8">
+                                            <ToggleButton x:Name="ImproveTalkDictationToggle" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}"
+                                                          AutomationProperties.Name="{ui:Localized 'Улучшать диктовку', 'Improve dictation'}"/>
+                                            <StackPanel Style="{StaticResource RowText}">
+                                                <TextBlock Text="{ui:Localized 'Улучшать диктовку', 'Improve dictation'}"/>
+                                                <TextBlock Style="{StaticResource RowHint}" Text="{ui:Localized 'Qwen исправляет оговорки и убирает слова-паразиты в голосовом разговоре.', 'Qwen corrects recognition errors and removes filler words in voice conversations.'}"/>
+                                            </StackPanel>
                                         </DockPanel>
                                         <DockPanel Margin="0,0,0,8">
                                             <Button x:Name="RussianVoiceButton" Style="{StaticResource VoiceDropdown}" Click="VoiceOption_Click"
@@ -855,13 +708,6 @@
                                                 <TextBlock Style="{StaticResource RowHint}" Text="{ui:Localized 'Временно снижает громкость других приложений во время голосового ответа.', 'Temporarily lowers the volume of other apps during spoken replies.'}"/>
                                             </StackPanel>
                                         </DockPanel>
-                                        <StackPanel x:Name="VoiceKeyPanel" Margin="0,0,0,8">
-                                            <TextBlock Text="{ui:Localized 'API-ключ Groq', 'Groq API key'}"/>
-                                            <PasswordBox x:Name="VoiceKeyBox" Style="{StaticResource FieldPasswordBox}" Margin="0,8,0,0" AutomationProperties.Name="{ui:Localized 'API-ключ Groq для голосового ввода', 'Groq API key for voice input'}"/>
-                                        </StackPanel>
-                                        <TextBlock Style="{StaticResource FieldHint}" Margin="0">
-                                            <Run x:Name="VoiceHint"/><Hyperlink Click="GroqKeysLink_Click"><Run Text="{ui:Localized 'Открыть страницу ключей', 'Open API keys page'}"/></Hyperlink>
-                                        </TextBlock>
                                     </StackPanel>
                                 </Border>
                             </Border>
@@ -957,60 +803,6 @@
                             </Border>
                             <TextBlock Style="{StaticResource FieldHint}" Text="{ui:Localized 'Настройки применяются после сохранения.', 'Settings take effect after saving.'}"/>
                         </StackPanel>
-                        <StackPanel x:Name="SettingsAgent" Visibility="Collapsed">
-                            <TextBlock Style="{StaticResource PageTitle}" Text="{ui:Localized 'Агент', 'Agent'}" Margin="0,0,0,16"/>
-                            <Border Style="{StaticResource SettingsCard}">
-                                <StackPanel>
-                                    <Border Style="{StaticResource SettingsRow}">
-                                        <DockPanel>
-                                            <ToggleButton x:Name="SubagentsToggle" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" AutomationProperties.Name="{ui:Localized 'Использовать субагентов', 'Use subagents'}"/>
-                                            <StackPanel Style="{StaticResource RowText}">
-                                                <TextBlock Text="{ui:Localized 'Использовать субагентов', 'Use subagents'}"/>
-                                                <TextBlock Style="{StaticResource RowHint}" Text="{ui:Localized 'В быстром режиме агент делегирует независимую работу, когда это экономит время. В обычном режиме нужны явные указания в запросе.', 'Fast mode delegates independent work when it saves time. Standard mode requires an explicit request.'}"/>
-                                            </StackPanel>
-                                        </DockPanel>
-                                    </Border>
-                                    <Border Style="{StaticResource SettingsRow}">
-                                        <StackPanel>
-                                            <TextBlock Text="{ui:Localized 'Плагины', 'Plugins'}"/>
-                                            <TextBlock x:Name="PluginsText" Style="{StaticResource RowHint}"/>
-                                            <TextBlock Style="{StaticResource RowHint}">
-                                                <Hyperlink Click="OpenPlugins_Click"><Run Text="{ui:Localized 'Открыть папку плагинов', 'Open plugins folder'}"/></Hyperlink>
-                                            </TextBlock>
-                                        </StackPanel>
-                                    </Border>
-                                    <Border Style="{StaticResource SettingsRow}">
-                                        <DockPanel>
-                                            <TextBox x:Name="MaxTokensBox" Style="{StaticResource RowField}" AutomationProperties.Name="{ui:Localized 'Токенов в одном ответе', 'Tokens per response'}"/>
-                                            <StackPanel Style="{StaticResource RowText}">
-                                                <TextBlock Text="{ui:Localized 'Токенов в одном ответе, не больше', 'Maximum tokens per response'}"/>
-                                                <TextBlock Style="{StaticResource RowHint}" Text="{ui:Localized 'Пустое поле оставляет предел модели. Настройка действует для всех провайдеров, включая ChatGPT.', 'Leave blank to use the model limit. Applies to all providers, including ChatGPT.'}"/>
-                                            </StackPanel>
-                                        </DockPanel>
-                                    </Border>
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                        <StackPanel x:Name="SettingsLimits" Visibility="Collapsed">
-                            <TextBlock Style="{StaticResource PageTitle}" Text="{ui:Localized 'Лимиты расхода', 'Usage limits'}" Margin="0,0,0,16"/>
-                            <Border Style="{StaticResource SettingsCard}">
-                                <StackPanel>
-                                    <Border Style="{StaticResource SettingsRow}">
-                                        <DockPanel>
-                                            <TextBox x:Name="DayLimitBox" Style="{StaticResource RowField}" AutomationProperties.Name="{ui:Localized 'Лимит в день, миллионов токенов', 'Daily limit, millions of tokens'}"/>
-                                            <TextBlock Text="{ui:Localized 'В день, млн токенов', 'Per day, million tokens'}" VerticalAlignment="Center"/>
-                                        </DockPanel>
-                                    </Border>
-                                    <Border Style="{StaticResource SettingsRow}">
-                                        <DockPanel>
-                                            <TextBox x:Name="MonthLimitBox" Style="{StaticResource RowField}" AutomationProperties.Name="{ui:Localized 'Лимит в месяц, миллионов токенов', 'Monthly limit, millions of tokens'}"/>
-                                            <TextBlock Text="{ui:Localized 'В месяц, млн токенов', 'Per month, million tokens'}" VerticalAlignment="Center"/>
-                                        </DockPanel>
-                                    </Border>
-                                </StackPanel>
-                            </Border>
-                            <TextBlock Style="{StaticResource FieldHint}" Text="{ui:Localized 'Когда лимит исчерпан, агент останавливается и спрашивает, продолжать ли. Считаются токены баланса tooken.club по всему ключу, поэтому лимиты действуют только для Tooken Club. Пустое поле — без лимита.', 'The agent asks before continuing once a limit is reached. Limits apply only to Tooken Club and count all token usage for the key. Leave blank for no limit.'}"/>
-                        </StackPanel>
                     </Grid>
                 </ScrollViewer>
 
@@ -1100,7 +892,7 @@
                                             <Setter Property="Template">
                                                 <Setter.Value>
                                                     <ControlTemplate TargetType="ListBoxItem">
-                                                        <Border x:Name="Row" CornerRadius="9" Background="Transparent" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
+                                                        <Border x:Name="Row" CornerRadius="6" Background="Transparent" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
                                                         <ControlTemplate.Triggers>
                                                             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource RowHover}"/></Trigger>
                                                             <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource Fill}"/></Trigger>

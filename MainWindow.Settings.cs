@@ -1,5 +1,3 @@
-using System.Windows.Documents;
-using System.Windows.Navigation;
 using Glyphs = SharpAgent.Ui.Glyphs;
 
 namespace SharpAgent;
@@ -11,29 +9,14 @@ public partial class MainWindow
     sealed record BannerInfo(string Glyph, string Title, string Text, string ActionText, Action Action, bool Warning);
 
     readonly Dictionary<string, BannerInfo> _banners = new();
-    readonly Dictionary<AgentProvider, string> _settingsKeys = new();
-    AgentProvider _settingsProvider;
-    readonly Dictionary<AgentProvider, string> _settingsImageModels = [], _savedImageModels = [];
     static (string? Value, string Label)[] Themes => [(null, Tr("Тёмная", "Dark")), ("light", Tr("Светлая", "Light")), ("system", Tr("Как в Windows", "Follow Windows"))];
-    static (bool Value, string Label)[] ImageSources => [(false, "Tooken Club"), (true, Tr("Как в чате", "Same as chat"))];
-    bool _settingsImagesLikeChat;
     string? _settingsTheme;
     FrameworkElement? _settingsPage;
     bool _settingsRussian;
     bool _settingsLargeChatText;
-    CancellationTokenSource? _signIn;
-    bool _chatGptSigningOut, _testingKey;
-    string? _chatGptAccountChoice;
     DispatcherTimer? _toastTimer;
     Action? _toastAction;
 
-
-    static Hyperlink MakeLink(string text, Action click)
-    {
-        var link = new Hyperlink(new Run(text));
-        link.Click += (_, _) => click();
-        return link;
-    }
 
     void ShowToast(string text, ToastKind kind = ToastKind.Info, string? actionText = null, Action? action = null)
     {
@@ -110,13 +93,9 @@ public partial class MainWindow
 
     void OpenSettings_Click(object sender, RoutedEventArgs e) => ShowSettings();
 
-    void ShowSettings() => OpenSettings(_provider == null ? KeyField : null);
+    void ShowSettings() => OpenSettings(null);
 
-    void ShowKeySettings() => OpenSettings(KeyField);
-
-    Control KeyField => _config.Provider != AgentProvider.ChatGpt ? KeyPasswordBox
-        : _chatGpt.SavedAccounts.Any() ? ChatGptAccountButton : ChatGptSignInButton;
-
+    void ShowKeySettings() => OpenSettings(ProviderButton);
     void OpenSettings(Control? focus)
     {
         if (WaitForChatFile(ChatFileBusy)) return;
@@ -132,6 +111,7 @@ public partial class MainWindow
         _settingsVoiceSpeed = VoiceSpeeds.Any(speed => speed.Value == _state.VoiceSpeed) ? _state.VoiceSpeed : 1;
         ShowChoice(VoiceSpeedButton, VoiceSpeeds, _settingsVoiceSpeed);
         DuckOtherAppsToggle.IsChecked = _state.DuckOtherApps;
+        ImproveTalkDictationToggle.IsChecked = _state.ImproveTalkDictation;
         _settingsVoiceInputMode = _state.VoiceInputMode;
         _settingsRussianVoice = LocalVoice.RussianVoice(_state.RussianVoice);
         _settingsEnglishVoice = LocalVoice.EnglishVoice(_state.EnglishVoice);
@@ -140,50 +120,15 @@ public partial class MainWindow
         CloseFlyout();
         CloseOverlay();
         SettingsError.Visibility = Visibility.Collapsed;
-        var env = new Dictionary<string, string>();
-        bool unreadable = false;
-        try { if (File.Exists(AppPaths.EnvPath)) env = DotEnv.Parse(AppPaths.EnvPath); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            ShowSettingsError(Tr("Не удалось прочитать .env: ", "Could not read .env: ") + ex.Message);
-            unreadable = true;
-            env = new()
-            {
-                ["TOOKEN_BASE_URL"] = _config.BaseUrl,
-                ["TOOKEN_IMAGE_MODEL"] = _config.ImageModel ?? "", ["TOOKEN_MAX_TOKENS"] = $"{_config.MaxTokens}",
-            };
-        }
-        string Value(string key, string fallback = "") => env.GetValueOrDefault(key) is { Length: > 0 } value ? value : fallback;
-        foreach (var provider in Enum.GetValues<AgentProvider>())
-            if (provider != AgentProvider.ChatGpt)
-                _settingsKeys[provider] = AppConfig.CleanKey(unreadable ? _config.ApiKeyFor(provider) : Value(AppConfig.KeyOf(provider, "API_KEY")));
-        foreach (var provider in AppConfig.ImageProviders)
-            _settingsImageModels[provider] = _savedImageModels[provider] = Value(AppConfig.KeyOf(provider, "IMAGE_MODEL"), AppConfig.ImageModelsOf(provider)[0]);
-        _settingsImagesLikeChat = _config.ImagesLikeChat;
-        ShowChoice(ImageSourceButton, ImageSources, _settingsImagesLikeChat);
-        SubagentsToggle.IsChecked = _config.UseSubagents;
-        AutoChatTitlesToggle.IsChecked = _config.AutoChatTitles;
-        SuggestNextActionsToggle.IsChecked = _config.SuggestNextActions;
-        ComputerUseToggle.IsChecked = _config.ComputerUse;
         _settingsTheme = _state.Theme;
         ShowChoice(ThemeButton, Themes, _settingsTheme);
         _settingsRussian = _config.RussianLanguage;
         ShowChoice(LanguageButton, Languages, _settingsRussian);
         _settingsLargeChatText = _state.LargeChatText;
         ShowChoice(TextSizeButton, TextSizes, _settingsLargeChatText);
-        BaseUrlBox.Text = Value("TOOKEN_BASE_URL", AppConfig.DefaultBaseUrl);
-        LoadNetworkSettings(unreadable ? _config.Network : NetworkSettings.Load(key => env.GetValueOrDefault(key)), Value("AGENT_VPN_PROFILES"));
-        var plugins = PluginTools.Load(_toolContext.PluginsFolder);
-        PluginsText.Text = plugins.Count > 0
-            ? Tr($"Установлены: {string.Join(", ", plugins.Select(p => p.Name))}. Агент сам выбирает подходящий плагин по задаче.", $"Installed: {string.Join(", ", plugins.Select(p => p.Name))}. The agent chooses the plugin that fits the task.")
-            : Tr("Плагинов нет. Плагин — это папка с файлом PLUGIN.md внутри папки plugins.", "No plugins installed. A plugin is a folder containing PLUGIN.md inside the plugins folder.");
-        MaxTokensBox.Text = Value("TOOKEN_MAX_TOKENS");
-        DayLimitBox.Text = _config.DayLimit is { } day ? Tokens.ToMillions(day) : "";
-        MonthLimitBox.Text = _config.MonthLimit is { } month ? Tokens.ToMillions(month) : "";
+        LoadNetworkSettings(_config.Network, _config.VpnProfiles);
         ClearInvalidFields();
-        _settingsProvider = _config.Provider;
-        if (_signIn == null) _chatGptAccountChoice = _chatGpt.ClientId;
-        ShowProviderSettings();
+        SetTestResult("", null);
         ShowSettingsPage(focus ?? _settingsPage ?? SettingsGeneral);
         WorkArea.Visibility = Sidebar.Visibility = Visibility.Hidden;
         SettingsPage.Visibility = Visibility.Visible;
@@ -229,243 +174,13 @@ public partial class MainWindow
         menu.IsOpen = true;
     }
 
-    void ProviderButton_Click(object sender, RoutedEventArgs e) =>
-        PickChoice(ProviderButton, ProvidersByName().Select(provider => (provider, ProviderName(provider))).ToArray(), _settingsProvider, provider =>
-        {
-            if (provider == _settingsProvider) return;
-            KeepProviderInput();
-            NetworkTestStatus.Text = "";
-            _settingsProvider = provider;
-            ShowProviderSettings();
-        });
-
-    void KeepProviderInput()
-    {
-        if (_settingsProvider != AgentProvider.ChatGpt) _settingsKeys[_settingsProvider] = EnteredKey();
-        if (_settingsProvider != AgentProvider.Groq) _settingsKeys[AgentProvider.Groq] = AppConfig.CleanKey(VoiceKeyBox.Password);
-    }
-
-    void ShowProviderSettings()
-    {
-        var provider = _settingsProvider;
-        bool keyed = provider != AgentProvider.ChatGpt, groq = provider == AgentProvider.Groq;
-        ProviderButton.Content = ProviderName(provider);
-        TestKeyButton.Content = keyed ? Tr("Проверить API-ключ", "Check API key") : Tr("Проверить вход", "Check sign-in");
-        TestKeyButton.IsEnabled = !_testingKey;
-        KeyPanel.Visibility = VisibleIf(keyed);
-        ChatGptPanel.Visibility = VisibleIf(!keyed);
-        TookenPanel.Visibility = VisibleIf(provider == AgentProvider.Tooken);
-        ProviderKeysHint.Visibility = VisibleIf(keyed);
-        ProviderKeysLink.NavigateUri = new Uri(provider switch
-        {
-            AgentProvider.Groq => Groq.KeysUrl,
-            AgentProvider.Gemini => "https://aistudio.google.com/apikey",
-            AgentProvider.OpenRouter => "https://openrouter.ai/settings/keys",
-            AgentProvider.Mistral => "https://console.mistral.ai/api-keys",
-            AgentProvider.OpenAI => "https://platform.openai.com/api-keys",
-            AgentProvider.Anthropic => "https://platform.claude.com/settings/keys",
-            _ => "https://tooken.club/dashboard",
-        });
-        if (keyed)
-        {
-            ShowKeyToggle.IsChecked = false;
-            KeyTextBox.Text = KeyPasswordBox.Password = _settingsKeys.GetValueOrDefault(provider, "");
-            KeyLabel.Text = provider switch
-            {
-                AgentProvider.OpenAI => Tr("Ключ OpenAI API", "OpenAI API key"),
-                AgentProvider.Anthropic => Tr("Ключ Claude API", "Claude API key"),
-                _ => Tr("API-ключ ", "API key for ") + ProviderName(provider),
-            };
-            KeyHint.Text = provider switch
-            {
-                AgentProvider.Groq => Tr("Ключ создаётся в консоли Groq и начинается с gsk_.", "Create a key in the Groq console. It starts with gsk_."),
-                AgentProvider.Tooken => Tr("Ключ выдаётся в личном кабинете и начинается с tc_live_.", "Get a key from your account dashboard. It starts with tc_live_."),
-                AgentProvider.OpenAI => Tr("Создайте ключ на платформе OpenAI. Запросы API оплачиваются отдельно от подписки ChatGPT.",
-                    "Create a key on the OpenAI platform. API requests are billed separately from your ChatGPT subscription."),
-                _ => Tr("Создайте API-ключ в кабинете провайдера.", "Create an API key from the provider’s dashboard."),
-            };
-            AutomationProperties.SetName(KeyPasswordBox, KeyLabel.Text);
-            AutomationProperties.SetName(KeyTextBox, KeyLabel.Text);
-        }
-        else ShowChatGptAccount();
-        VoiceKeyPanel.Visibility = VisibleIf(!groq);
-        if (!groq) VoiceKeyBox.Password = _settingsKeys.GetValueOrDefault(AgentProvider.Groq, "");
-        VoiceHint.Text = Tr("В режиме «API-ключ Groq» записи отправляются в Groq для распознавания. В режиме «Авто» микрофон использует Groq с ключом, если локальный пакет не установлен. ",
-            "Groq API key mode sends recordings to Groq for transcription. In Auto mode, dictation uses Groq with a key if the local package is missing. ") + (groq ? "" :
-              Tr("Бесплатный ключ создаётся в консоли Groq и начинается с gsk_. ", "Create a free key in the Groq console. It starts with gsk_. "));
-        if (CachedModelCatalog(provider, SettingsCatalogKey()) is { } catalog)
-            RememberModelList(provider, catalog.Models);
-        SetTestResult("", null);
-        ShowImageSettings();
-    }
-
-    AgentProvider ImageTarget => _settingsImagesLikeChat && _settingsProvider != AgentProvider.Tooken &&
-        AppConfig.ImageProviders.Contains(_settingsProvider) ? _settingsProvider : AgentProvider.Tooken;
-
-    void ShowImageSettings()
-    {
-        var target = ImageTarget;
-        var model = _settingsImageModels[target];
-        IEnumerable<string> models = target == AgentProvider.Tooken && _imageModels is { Count: > 0 } known ? known : AppConfig.ImageModelsOf(target);
-        ImageModelButton.Content = model;
-        ImageModelButton.Tag = models.Contains(model) ? models : models.Prepend(model);
-        ImageModelHint.Text = target != AgentProvider.Tooken ? Tr($"Картинки рисует {ProviderName(target)} по ключу из этого раздела.", $"{ProviderName(target)} generates images using the API key in this section.")
-            : _settingsProvider == AgentProvider.Tooken ? Tr("Картинки рисует Tooken Club по его ключу и балансу.", "Image generation uses the Tooken Club API key and balance.")
-            : _settingsImagesLikeChat
-                ? Tr($"{ProviderName(_settingsProvider)} не рисует картинки через API, поэтому их рисует Tooken Club по его ключу и балансу.", $"{ProviderName(_settingsProvider)} has no image generation API. Images use the Tooken Club API key and balance.")
-                : Tr("Картинки рисует Tooken Club по его ключу и балансу при любом провайдере чата.", "Image generation uses the Tooken Club API key and balance with any chat provider.");
-    }
-
-    void ImageSourceButton_Click(object sender, RoutedEventArgs e) => PickChoice(ImageSourceButton, ImageSources, _settingsImagesLikeChat, likeChat =>
-    {
-        _settingsImagesLikeChat = likeChat;
-        ShowChoice(ImageSourceButton, ImageSources, likeChat);
-        ShowImageSettings();
-    });
-
-    (string? Value, string Label)[] ChatGptAccountChoices() => _chatGpt.SavedAccounts
-        .Select(account => ((string?)account.ClientId, account.Label ?? Tr("Аккаунт ChatGPT", "ChatGPT account")))
-        .Append((null, Tr("Другой аккаунт…", "Another account…"))).ToArray();
-
-    void ShowChatGptAccount()
-    {
-        var choices = ChatGptAccountChoices();
-        if (!choices.Any(choice => choice.Value == _chatGptAccountChoice)) _chatGptAccountChoice = _chatGpt.ClientId;
-        bool current = _chatGptAccountChoice == _chatGpt.ClientId;
-        bool connected = _chatGpt.Connected, allowed = _chatGpt.PlanAllowed, waiting = _signIn != null;
-        bool busy = waiting || _chatGptSigningOut;
-        if (_settingsProvider == AgentProvider.ChatGpt) TestKeyButton.IsEnabled = !_testingKey && !busy && current;
-        ChatGptAccountButton.Visibility = VisibleIf(choices.Length > 1);
-        ChatGptAccountButton.IsEnabled = !busy;
-        ShowChoice(ChatGptAccountButton, choices, _chatGptAccountChoice);
-        var label = (string)ChatGptAccountButton.Content;
-        ChatGptAccountButton.ToolTip = label;
-        AutomationProperties.SetName(ChatGptAccountButton, Tr("Аккаунт ChatGPT: ", "ChatGPT account: ") + label);
-        ChatGptPlan.Text = !current && connected && _chatGpt.Label is { } active
-            ? Tr($"Сейчас подключён {active}", $"Currently connected: {active}")
-            : current && allowed ? Tr("Подписка ChatGPT подключена", "ChatGPT subscription connected")
-            : current && connected ? Tr("Использование подписки не разрешено", "Subscription access was not granted")
-            : _chatGptAccountChoice != null ? Tr("Для этого аккаунта нужен вход", "This account needs sign-in") : "";
-        ChatGptSignInButton.Visibility = VisibleIf(waiting || !current || !allowed);
-        ChatGptSignInButton.IsEnabled = !busy;
-        ChatGptSignInButton.Content = waiting ? Tr("Ожидаю вход в браузере…", "Waiting for browser sign-in…")
-            : current && connected ? Tr("Разрешить использование подписки", "Allow subscription access")
-            : Tr("Продолжить с ChatGPT", "Continue with ChatGPT");
-        ChatGptCancelButton.Visibility = VisibleIf(waiting);
-        ChatGptSignOutButton.Visibility = VisibleIf(connected && current && !waiting);
-        ChatGptSignOutButton.IsEnabled = !busy;
-        ChatGptHint.Text = waiting ? Tr("Завершите вход на сайте OpenAI — программа ждёт до 10 минут.", "Finish signing in on the OpenAI site within 10 minutes.")
-            : _chatGptSigningOut ? Tr("Выполняется выход из ChatGPT…", "Signing out of ChatGPT…")
-            : current && allowed ? Tr("Запросы агента расходуют вашу подписку ChatGPT.", "Agent requests count toward your ChatGPT subscription.")
-            : current && connected ? Tr("Разрешите Sharp Agent использовать подписку на сайте OpenAI.", "Allow Sharp Agent to use your subscription on the OpenAI site.")
-            : Tr("Откроется сайт OpenAI. Войдите в ChatGPT и разрешите Sharp Agent использовать подписку.", "The OpenAI site will open. Sign in to ChatGPT and allow Sharp Agent to use your subscription.");
-    }
-
-    void ChatGptAccountButton_Click(object sender, RoutedEventArgs e) =>
-        PickChoice(ChatGptAccountButton, ChatGptAccountChoices(), _chatGptAccountChoice, account =>
-        {
-            _chatGptAccountChoice = account;
-            SetTestResult("", null);
-            ShowChatGptAccount();
-        });
-
-    async void ChatGptSignIn_Click(object sender, RoutedEventArgs e) => await SignInChatGptAsync(_chatGptAccountChoice);
-
-    async Task SignInChatGptAsync(string? clientId)
-    {
-        if (_signIn != null || _chatGptSigningOut || AnyRunning) return;
-        var cts = _signIn = new CancellationTokenSource();
-        ShowChatGptAccount();
-        SetTestResult("", null);
-        bool welcome = false, checkSignIn = false;
-        try
-        {
-            welcome = await _chatGpt.SignInAsync(OpenSignInPage, clientId, cts.Token);
-            _chatGptAccountChoice = _chatGpt.ClientId;
-            WindowEffects.Flash(this);
-            if (_config.Provider == AgentProvider.ChatGpt) ApplyProvider();
-            else if (_chatGpt.PlanAllowed && _cts == null) await SwitchProviderAsync(AgentProvider.ChatGpt);
-            bool allowed = _chatGpt.PlanAllowed;
-            if (!SettingsOpen)
-                ShowToast(allowed ? Tr("Подписка ChatGPT подключена", "ChatGPT subscription connected") + (_chatGpt.Label is { } label ? ": " + label : "")
-                    : Tr("Вход выполнен, но Sharp Agent не получил разрешения использовать подписку ChatGPT", "Signed in. Sharp Agent still needs permission to use the ChatGPT subscription."), allowed ? ToastKind.Success : ToastKind.Warning);
-            else checkSignIn = _settingsProvider == AgentProvider.ChatGpt && allowed;
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (Exception ex) when (ex is ApiException or IOException or System.Net.Sockets.SocketException or InvalidOperationException)
-        {
-            var text = ex is ApiException ? ex.Message : Tr("Не удалось войти в ChatGPT: ", "Could not sign in to ChatGPT: ") + ex.Message + Tr(" Попробуйте ещё раз.", " Try again.");
-            if (SettingsOpen && _settingsProvider == AgentProvider.ChatGpt) SetTestResult(text, false);
-            else ShowToast(text, ToastKind.Error);
-            if (_provider is ChatGptClient && !_chatGpt.PlanAllowed) ApplyProvider();
-        }
-        finally
-        {
-            cts.Dispose();
-            _signIn = null;
-            ShowChatGptAccount();
-        }
-        if (checkSignIn) TestKey_Click(this, new RoutedEventArgs());
-        if (welcome) ShowPlanWelcome();
-    }
-
-    static void OpenSignInPage(string url)
-    {
-        if (AppNetwork.CustomRoute) FileActions.RaiseNotify(Tr("Для входа откроется внешний браузер с его сетевыми настройками.", "Sign-in opens in an external browser using that browser’s network settings."), false);
-        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose(); }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
-        {
-            throw new ApiException(Tr("Не удалось открыть браузер для входа в ChatGPT. Выберите браузер по умолчанию в параметрах Windows и нажмите «Продолжить с ChatGPT» ещё раз.", "Could not open the browser to sign in. Set a default browser in Windows Settings and select Continue with ChatGPT again."));
-        }
-    }
-
-    void ChatGptCancel_Click(object sender, RoutedEventArgs e) => _signIn?.Cancel();
-
-    async void ChatGptSignOut_Click(object sender, RoutedEventArgs e)
-    {
-        if (_signIn != null || _chatGptSigningOut || AnyRunning) return;
-        if (!DarkDialog.Ask(this, Tr("Выйти из ChatGPT?", "Sign out of ChatGPT?"),
-            Tr("Вход будет удалён, но аккаунт останется в списке. Чтобы подключить его снова, войдите через браузер.",
-                "The session will be removed, but the account will stay in the list. Sign in again in your browser to reconnect it."),
-            Tr("Выйти", "Sign out"))) return;
-        _chatGptSigningOut = true;
-        ShowChatGptAccount();
-        bool revoked;
-        try { revoked = await _chatGpt.SignOutAsync(); }
-        catch (ApiException ex)
-        {
-            ShowToast(ex.Message, ToastKind.Error);
-            return;
-        }
-        finally
-        {
-            _chatGptSigningOut = false;
-            ShowChatGptAccount();
-        }
-        _modelLists.Remove(AgentProvider.ChatGpt);
-        _state.ModelCatalogs?.Remove(AgentProvider.ChatGpt);
-        _state.Save();
-        if (_config.Provider == AgentProvider.ChatGpt && _cts == null) ApplyProvider();
-        if (SettingsOpen)
-        {
-            KeepProviderInput();
-            ShowProviderSettings();
-        }
-        if (!revoked)
-            ShowToast(Tr("Вход удалён из программы, но OpenAI не подтвердил его отзыв. Отключить Sharp Agent можно в настройках ChatGPT.", "The session was removed from the app. OpenAI did not confirm revocation. You can revoke access in ChatGPT settings."),
-                ToastKind.Warning, Tr("Открыть", "Open"), () => FileActions.OpenUrl(ChatGptClient.UsageUrl));
-    }
-
     void CloseSettings()
     {
         _localPlaybackStop?.Cancel();
         _networkGeneration++;
+        ClearProviderSetup();
         SettingsPage.Visibility = Visibility.Collapsed;
         WorkArea.Visibility = Sidebar.Visibility = Visibility.Visible;
-        KeyPasswordBox.Clear();
-        KeyTextBox.Clear();
-        VoiceKeyBox.Clear();
-        _settingsKeys.Clear();
         if (_settingsTheme != _state.Theme) ApplyTheme();
         InputBox.Focus();
     }
@@ -479,102 +194,8 @@ public partial class MainWindow
 
     void ClearInvalidFields()
     {
-        foreach (var field in new Control[] { MaxTokensBox, BaseUrlBox, DayLimitBox, MonthLimitBox, NetworkHost, NetworkPort, NetworkUser, NetworkSubscription, NetworkEngine })
+        foreach (var field in new Control[] { NetworkHost, NetworkPort, NetworkUser, NetworkSubscription, NetworkEngine })
             field.Tag = null;
-    }
-
-    string EnteredKey() => AppConfig.CleanKey(ShowKeyToggle.IsChecked == true ? KeyTextBox.Text : KeyPasswordBox.Password);
-
-    string SettingsTookenBaseUrl() => AppConfig.NormalizeBaseUrl(BaseUrlBox.Text.Trim() is { Length: > 0 } url ? url : AppConfig.DefaultBaseUrl);
-
-    string? SettingsCatalogKey() => ModelCatalogKey(_settingsProvider, EnteredKey(), SettingsTookenBaseUrl());
-
-    void ShowKey_Changed(object sender, RoutedEventArgs e)
-    {
-        bool show = ShowKeyToggle.IsChecked == true;
-        if (show) KeyTextBox.Text = KeyPasswordBox.Password;
-        else KeyPasswordBox.Password = KeyTextBox.Text;
-        KeyTextBox.Visibility = VisibleIf(show);
-        KeyPasswordBox.Visibility = VisibleIf(!show);
-        AutomationProperties.SetName(ShowKeyToggle, show ? "Скрыть ключ" : Tr("Показать ключ", "Show API key"));
-    }
-
-    async void TestKey_Click(object sender, RoutedEventArgs e)
-    {
-        var provider = _settingsProvider;
-        if (_testingKey || provider == AgentProvider.ChatGpt &&
-            (_signIn != null || _chatGptSigningOut || _chatGptAccountChoice != _chatGpt.ClientId)) return;
-        var key = EnteredKey();
-        var baseUrl = SettingsTookenBaseUrl();
-        var connection = ModelCatalogKey(provider, key, baseUrl);
-        if (connection == null)
-        {
-            SetTestResult(provider != AgentProvider.ChatGpt ? Tr("Сначала вставьте ключ.", "Enter your key first.")
-                : _chatGpt.Connected ? Tr("Нажмите «Разрешить использование подписки» или выберите другого провайдера.", "Choose Allow subscription access or select another provider.")
-                : Tr("Сначала войдите: нажмите «Продолжить с ChatGPT».", "Sign in first by selecting Continue with ChatGPT."), false);
-            return;
-        }
-        _testingKey = true;
-        TestKeyButton.IsEnabled = false;
-        SetTestResult(Tr("Проверяю…", "Checking…"), null);
-        try
-        {
-            if (provider == AgentProvider.OpenRouter)
-            {
-                using var router = new ChatApiClient(AppConfig.DefaultBaseUrlOf(provider), key, provider);
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                await router.CheckOpenRouterKeyAsync(cts.Token);
-            }
-            var models = await FetchModelCatalogAsync(provider, connection, key, baseUrl);
-            if (provider != _settingsProvider || !SettingsOpen || provider == AgentProvider.ChatGpt && _chatGptAccountChoice != _chatGpt.ClientId) return;
-            if (SettingsCatalogKey() != connection)
-            {
-                SetTestResult("", null);
-                return;
-            }
-            if (models.Count > 0)
-            {
-                if (connection != ModelCatalogKey(provider)) CacheModelCatalog(provider, connection, models);
-                if (provider == _config.Provider && connection == ModelCatalogKey(provider))
-                {
-                    ApplyModelCatalog(provider, models);
-                    EnsureChatModel();
-                    UpdateModelEffort();
-                }
-                else RememberModelList(provider, models);
-            }
-            int count = models.Count > 0 ? _modelLists[provider].Count : 0;
-            SetTestResult((provider == AgentProvider.ChatGpt ? Tr("Вход выполнен.", "Signed in.") : Tr("Ключ принят.", "Key accepted.")) +
-                          (count > 0 ? Tr($" Доступно моделей: {count}.", $" Available models: {count}.") : ""), true);
-            if (provider == AgentProvider.Tooken) ShowImageSettings();
-        }
-        catch (Exception ex)
-        {
-            if (provider != _settingsProvider || !SettingsOpen || SettingsCatalogKey() != connection ||
-                provider == AgentProvider.ChatGpt && _chatGptAccountChoice != _chatGpt.ClientId) return;
-            SetTestResult(ex switch
-            {
-                ApiException { StatusCode: HttpStatusCode.Unauthorized } => provider == AgentProvider.ChatGpt
-                    ? Tr("Провайдер отклонил авторизацию (HTTP 401). Войдите в ChatGPT заново.", "Authentication failed (HTTP 401). Sign in to ChatGPT again.")
-                    : Tr("Провайдер отклонил авторизацию (HTTP 401). Проверьте API-ключ и выбранного провайдера.", "Authentication failed (HTTP 401). Check the API key and selected provider."),
-                ApiException => ex.Message,
-                OperationCanceledException => Tr("Сервер не ответил за 20 секунд. Проверьте адрес API и подключение к интернету.", "The server did not respond within 20 seconds. Check the API address and your internet connection."),
-                _ => Tr("Не удалось подключиться: ", "Could not connect: ") + ex.Message,
-            }, false);
-        }
-        finally
-        {
-            _testingKey = false;
-            if (_settingsProvider == AgentProvider.ChatGpt) ShowChatGptAccount();
-            else TestKeyButton.IsEnabled = true;
-            if (_provider is ChatGptClient && !_chatGpt.PlanAllowed && _cts == null) ApplyProvider();
-        }
-    }
-
-    void ImageModelButton_Click(object sender, RoutedEventArgs e)
-    {
-        var target = ImageTarget;
-        ModelMenu(ImageModelButton, target, model => ImageModelButton.Content = _settingsImageModels[target] = model).IsOpen = true;
     }
 
     void SetTestResult(string text, bool? ok)
@@ -597,18 +218,6 @@ public partial class MainWindow
             invalid ??= field;
         }
         ClearInvalidFields();
-        var maxTokens = MaxTokensBox.Text.Trim();
-        if (maxTokens.Length > 0 && (!int.TryParse(maxTokens, out var limit) || limit < 1))
-            Fail(Tr("«Токенов в одном ответе» — целое число больше нуля или пустое поле.", "Enter a positive whole number for Tokens per reply, or leave it blank."), MaxTokensBox);
-        var url = BaseUrlBox.Text.Trim() is { Length: > 0 } text ? text : AppConfig.DefaultBaseUrl;
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
-            Fail(Tr("Адрес API tooken.club должен начинаться с https://", "The tooken.club API address must begin with https://") + (_settingsProvider == AgentProvider.Tooken ? "" : Tr(" — выберите Tooken Club в разделе «Провайдеры» и исправьте адрес.", " Select Tooken Club under Providers to edit the address.")), BaseUrlBox);
-        var dayLimit = DayLimitBox.Text.Trim();
-        if (dayLimit.Length > 0 && AppConfig.ParseMillions(dayLimit) == null)
-            Fail(Tr("«Лимит в день» — число миллионов токенов, например 5 или 0,5. Чтобы снять лимит, оставьте поле пустым.", "Enter the daily limit in millions of tokens, for example 5 or 0.5. Leave it blank for no limit."), DayLimitBox);
-        var monthLimit = MonthLimitBox.Text.Trim();
-        if (monthLimit.Length > 0 && AppConfig.ParseMillions(monthLimit) == null)
-            Fail(Tr("«Лимит в месяц» — число миллионов токенов, например 50. Чтобы снять лимит, оставьте поле пустым.", "Enter the monthly limit in millions of tokens, for example 50. Leave it blank for no limit."), MonthLimitBox);
         var network = ReadNetworkSettings();
         try
         {
@@ -643,24 +252,9 @@ public partial class MainWindow
             invalid.Focus();
             return;
         }
-        KeepProviderInput();
-        var values = new Dictionary<string, string?>
-        {
-            ["AGENT_PROVIDER"] = _settingsProvider.ToString().ToLowerInvariant(), ["AGENT_USE_SUBAGENTS"] = SubagentsToggle.IsChecked == true ? "true" : "false",
-            ["AGENT_COMPUTER_USE"] = ComputerUseToggle.IsChecked == true ? "true" : "false",
-            ["AGENT_AUTO_CHAT_TITLES"] = AutoChatTitlesToggle.IsChecked == true ? "true" : "false",
-            ["AGENT_SUGGEST_NEXT_ACTIONS"] = SuggestNextActionsToggle.IsChecked == true ? "true" : "false",
-            ["AGENT_LANGUAGE"] = _settingsRussian ? "ru" : "en",
-            ["TOOKEN_BASE_URL"] = url, ["AGENT_IMAGE_PROVIDER"] = _settingsImagesLikeChat ? "chat" : "tooken",
-            ["TOOKEN_MAX_TOKENS"] = maxTokens, ["AGENT_DAY_LIMIT_MLN"] = dayLimit.Replace(',', '.'), ["AGENT_MONTH_LIMIT_MLN"] = monthLimit.Replace(',', '.'),
-        };
-        foreach (var (provider, key) in _settingsKeys) values[AppConfig.KeyOf(provider, "API_KEY")] = key;
+        var values = new Dictionary<string, string?> { ["AGENT_LANGUAGE"] = _settingsRussian ? "ru" : "en" };
         network.WriteTo(values);
         values["AGENT_VPN_PROFILES"] = string.Join(';', _vpnProfiles.Select(profile => profile.Save()));
-        foreach (var (provider, model) in _settingsImageModels)
-            if (model != _savedImageModels[provider])
-                values[AppConfig.KeyOf(provider, "IMAGE_MODEL")] = model;
-        var previous = CurrentModelSelection();
         if (SaveEnv(values) is { } error)
         {
             ShowSettingsError(Tr("Не удалось сохранить файл .env: ", "Could not save .env: ") + error);
@@ -670,6 +264,7 @@ public partial class MainWindow
         _state.Theme = _settingsTheme;
         _state.VoiceSpeed = _settingsVoiceSpeed;
         _state.DuckOtherApps = DuckOtherAppsToggle.IsChecked == true;
+        _state.ImproveTalkDictation = ImproveTalkDictationToggle.IsChecked == true;
         _state.VoiceInputMode = _settingsVoiceInputMode;
         _state.RussianVoice = _settingsRussianVoice;
         _state.EnglishVoice = _settingsEnglishVoice;
@@ -687,13 +282,7 @@ public partial class MainWindow
         }
         if (languageChanged || textSizeChanged) RenderCurrentChat();
         CloseSettings();
-        await RunChatOperationAsync(() => ShowModelChangeAsync(previous));
-        ShowToast(_provider != null ? Tr("Настройки сохранены", "Settings saved") : _config.Provider switch
-        {
-            AgentProvider.ChatGpt => Tr("Настройки сохранены. Для ответов агента подключите подписку ChatGPT.", "Settings saved. Connect a ChatGPT subscription to use the agent."),
-            AgentProvider.Groq => Tr("Настройки сохранены. Для ответов агента укажите API-ключ Groq.", "Settings saved. Enter a Groq API key to use the agent."),
-            _ => Tr("Настройки сохранены. Для ответов агента укажите API-ключ.", "Settings saved. Enter an API key to use the agent."),
-        }, _provider != null ? ToastKind.Success : ToastKind.Warning);
+        ShowToast(Tr("Настройки сохранены", "Settings saved"), ToastKind.Success);
     }
 
     void ShowSettingsError(string message)
@@ -701,12 +290,6 @@ public partial class MainWindow
         SettingsError.Text = message;
         SettingsError.Visibility = Visibility.Visible;
         AutomationProperties.SetLiveSetting(SettingsError, AutomationLiveSetting.Assertive);
-    }
-
-    void KeyLink_RequestNavigate(object sender, RequestNavigateEventArgs e)
-    {
-        e.Handled = true;
-        FileActions.OpenUrl(e.Uri.AbsoluteUri);
     }
 
     void ThemeButton_Click(object sender, RoutedEventArgs e) => PickChoice(ThemeButton, Themes, _settingsTheme, PreviewTheme);
@@ -738,16 +321,5 @@ public partial class MainWindow
         _state.Theme = saved;
     }
 
-    void GroqKeysLink_Click(object sender, RoutedEventArgs e) => FileActions.OpenUrl(Groq.KeysUrl);
 
-    void OpenPlugins_Click(object sender, RoutedEventArgs e)
-    {
-        var folder = _toolContext.PluginsFolder!;
-        try
-        {
-            Directory.CreateDirectory(folder);
-            FileActions.OpenFolder(folder);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { ShowToast(Tr("Не удалось создать папку плагинов: ", "Could not create the plugins folder: ") + ex.Message, ToastKind.Error); }
-    }
 }

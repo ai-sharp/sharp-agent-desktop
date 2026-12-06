@@ -24,6 +24,28 @@ public static class PopupPlacement
         {
             tip.Placement = PlacementMode.Custom;
             tip.CustomPopupPlacementCallback = (size, target, _) => Place(tip, tip.PlacementTarget, size, target, CursorHeight);
+            UIElement? owner = null;
+            DependencyPropertyChangedEventHandler visibilityChanged = (_, change) =>
+            {
+                if (change.NewValue is false) tip.SetCurrentValue(ToolTip.IsOpenProperty, false);
+            };
+            tip.Opened += (_, _) =>
+            {
+                if (tip.PlacementTarget is not { IsVisible: true } target || PresentationSource.FromVisual(target) == null ||
+                    tip.Content == null || tip.Content is string text && string.IsNullOrWhiteSpace(text))
+                {
+                    tip.SetCurrentValue(ToolTip.IsOpenProperty, false);
+                    return;
+                }
+                owner = target;
+                owner.IsVisibleChanged += visibilityChanged;
+            };
+            tip.Closed += (_, _) =>
+            {
+                if (owner == null) return;
+                owner.IsVisibleChanged -= visibilityChanged;
+                owner = null;
+            };
         }
     }
 

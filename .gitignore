@@ -4,6 +4,7 @@ obj/
 .codex/
 .agents/
 /.sharpagent/tmp/
+/.agentai/
 *.user
 *.suo
 TestResults/

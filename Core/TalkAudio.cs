@@ -1,21 +1,27 @@
 namespace SharpAgent.Core;
 
-sealed class TalkAudio(SherpaOnnx.VoiceActivityDetector vad, Action speechStarted, Action<float[]> phraseReady)
+sealed class TalkAudio(SherpaOnnx.VoiceActivityDetector vad)
 {
-    const int Rate = VoiceRecorder.SampleRate;
+    internal const int EndOfPhraseMs = 1500;
+    const int Rate = VoiceRecorder.SampleRate, EchoTailMs = 250, QuietDelayMs = EndOfPhraseMs + 200;
     readonly float[] _recent = new float[32 * Rate];
     long _written, _previousEnd;
     long _lastSpeech = Environment.TickCount64;
-    long _speechStartedAt;
-    bool _speaking, _awaitingInterruption;
+    long _speechStartedAt, _cueEchoUntil;
+    bool _speaking, _awaitingInterruption, _discardingCue;
     Playback? _playback;
 
-    internal bool IsQuiet => Environment.TickCount64 - Volatile.Read(ref _lastSpeech) >= 1200;
+    internal bool IsQuiet => Environment.TickCount64 - Volatile.Read(ref _lastSpeech) >= QuietDelayMs;
 
     sealed record Playback(float[] Samples, long Started, long Stopped = long.MaxValue);
 
-    internal void BeginPlayback(short[] pcm, int rate)
+    internal void BeginPlayback(short[] pcm, int rate, bool isCue)
     {
+        if (isCue)
+        {
+            Volatile.Write(ref _cueEchoUntil, long.MaxValue);
+            return;
+        }
         var reference = new float[(int)((long)pcm.Length * Rate / rate)];
         for (int i = 0; i < reference.Length; i++)
         {
@@ -27,17 +33,33 @@ sealed class TalkAudio(SherpaOnnx.VoiceActivityDetector vad, Action speechStarte
         Volatile.Write(ref _playback, new(reference, Environment.TickCount64));
     }
 
-    internal void EndPlayback()
+    internal void EndPlayback(bool isCue)
     {
-        if (Volatile.Read(ref _playback) is { } playback)
+        if (isCue) Volatile.Write(ref _cueEchoUntil, Environment.TickCount64 + EchoTailMs);
+        else if (Volatile.Read(ref _playback) is { } playback)
             Volatile.Write(ref _playback, playback with { Stopped = Environment.TickCount64 });
     }
 
-    internal void Accept(float[] samples)
+    internal void ResetInput()
+    {
+        vad.Reset();
+        _written = _previousEnd = 0;
+        _speaking = _awaitingInterruption = false;
+        Volatile.Write(ref _lastSpeech, Environment.TickCount64 - QuietDelayMs);
+    }
+
+    internal void Accept(float[] samples, Action speechStarted, Action<float[]> phraseReady)
     {
         long now = Environment.TickCount64;
+        if (now < Volatile.Read(ref _cueEchoUntil))
+        {
+            if (!_discardingCue) ResetInput();
+            _discardingCue = true;
+            return;
+        }
+        _discardingCue = false;
         var playback = Volatile.Read(ref _playback);
-        bool echoWindow = playback != null && now - 250 < playback.Stopped;
+        bool echoWindow = playback != null && now - EchoTailMs < playback.Stopped;
         if (echoWindow && playback != null)
             RemoveEcho(samples, playback.Samples, (int)((now - playback.Started) * Rate / 1000) - samples.Length);
         foreach (var sample in samples) _recent[_written++ % _recent.Length] = sample;

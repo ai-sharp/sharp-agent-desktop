@@ -165,7 +165,7 @@ static partial class WebResearch
     }
 
     static string Clean(string? text, int limit) =>
-        AgentRunner.Clip(LocalResearchEngine.Redact(text ?? "").Trim(), limit);
+        ChatPresentation.Clip(LocalResearchEngine.Redact(text ?? "").Trim(), limit);
 
     static string Report(string body, IEnumerable<string?> links)
     {

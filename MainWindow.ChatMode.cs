@@ -22,7 +22,7 @@ public partial class MainWindow
         SaveTemporaryChatButton.IsEnabled = false;
         try
         {
-            await RunChatOperationAsync(() => agent.SaveAsync(saveTemporary: true));
+            await RunChatOperationAsync(agent.SaveTemporaryAsync);
             if (agent.IsTemporary) return;
             if (_agent == agent)
             {
@@ -31,7 +31,7 @@ public partial class MainWindow
                 ShowToast(Tr("Чат сохранён", "Chat saved"), ToastKind.Success);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException)
         {
             ShowToast(Tr("Не удалось сохранить чат: ", "Could not save chat: ") + ex.Message, ToastKind.Error);
         }
@@ -46,7 +46,11 @@ public partial class MainWindow
             UpdateChatMode();
             return;
         }
-        await _agent.SetWorkModeAsync(sender == WorkModeButton);
+        try { await RunChatOperationAsync(() => _agent.SetWorkModeAsync(sender == WorkModeButton)); }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException)
+        {
+            ShowToast(ex.Message, ToastKind.Error);
+        }
         UpdateChatMode();
         InputBox.Focus();
     }
@@ -61,16 +65,8 @@ public partial class MainWindow
         InputHint.Text = work ? Tr("Работайте в Sharp Agent", "Work with Sharp Agent") : Tr("Обсудить с Sharp Agent", "Discuss with Sharp Agent");
         ComposerIntro.Text = work ? Tr("Над чем поработаем?", "What shall we work on?") : Tr("Что обсудим?", "What’s on your mind?");
         RenderNextActions();
-        UpdateProjectWatcher();
         UpdateSendButton();
         UpdateComposerPlacement();
-    }
-
-    void UpdateProjectWatcher()
-    {
-        if (!_startupChatReady) return;
-        if (_agent.WorkMode) _toolContext.ProjectWatcher.Watch(_toolContext);
-        else _toolContext.ProjectWatcher.Dispose();
     }
 
     void ComposerPanel_SizeChanged(object sender, SizeChangedEventArgs e)

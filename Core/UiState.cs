@@ -39,6 +39,7 @@ public sealed class UiState
     public bool LargeChatText { get; set; }
     public double VoiceSpeed { get; set; } = 1;
     public bool DuckOtherApps { get; set; } = true;
+    public bool ImproveTalkDictation { get; set; }
     public bool RussianVoiceInput { get; set; }
     public bool EnglishVoiceInput { get; set; }
     public bool MixedVoiceInput { get; set; }
@@ -58,12 +59,14 @@ public sealed class UiState
     public string? RussianVoice { get; set; }
     public string? EnglishVoice { get; set; }
     public bool FastMode { get; set; }
+    public Dictionary<string, string>? ServerEfforts { get; set; }
     public Dictionary<AgentProvider, string>? EconomyModels { get; set; }
     public bool SidebarCollapsed { get; set; }
     public double? SidebarWidth { get; set; }
     public double? SubagentsWidth { get; set; }
     public string? CurrentChat { get; set; }
     public string? Draft { get; set; }
+    public string? ChatAccount { get; set; }
     public UsageCache? Usage { get; set; }
     public string? LimitOverrideDay { get; set; }
     public Guid? SubscriptionDeviceId { get; set; }

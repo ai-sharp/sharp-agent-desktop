@@ -7,8 +7,8 @@ public partial class MainWindow
 {
     enum ErrorFix { None, Retry, Settings, Usage }
 
-    static ErrorFix FixFor(ApiException ex) => ex.Code == ChatGptClient.LimitCode ? ErrorFix.Usage
-        : ex.Code != ChatGptClient.InvalidUserCode && ex.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? ErrorFix.Settings : ErrorFix.Retry;
+    static ErrorFix FixFor(ApiException ex) => ex.Code == "subscription_sharing_usage_limit_exceeded" ? ErrorFix.Usage
+        : ex.Code != "subscription_sharing_invalid_user" && ex.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? ErrorFix.Settings : ErrorFix.Retry;
 
     sealed record ToolRow(string Id, string Name, string ArgumentsJson, StackPanel Root, Panel Header, Shimmer Label, TextBlock Status, Button Expand)
     {
@@ -32,19 +32,15 @@ public partial class MainWindow
         public readonly List<ProducedFile> TurnFiles = [];
         public List<string> TurnPictures = [];
         public readonly List<(FrameworkElement View, ProducedFile[] Files)> ChangeCards = [];
-        public readonly Dictionary<string, ProgressSection> FileEditGroups = new(StringComparer.OrdinalIgnoreCase);
         public StackPanel? LastAnswer;
+        public Action<string>? UpdateTranscript;
         public FrameworkElement? LastStopNotice;
         public ProgressSection? Progress;
-        public ProgressSection? Commands;
-        public UIElement? SingleCommand;
-        public RichTextBox? ReasoningRow, CommentaryRow;
-        public TextBlock? ProgressHint;
+        public ProgressSection? Actions;
+        public RichTextBox? ReasoningRow;
+        public TextBlock? ProgressHint, ReconnectRow;
         public ToolCallEvent? PendingPlan;
-        public bool Compacting;
         public (string Status, long Until)? FinishedToolStatus;
-        public string? ContextStatus;
-        public string[] NextActions = [];
     }
 
     ChatRenderState _chatView = new();
@@ -79,22 +75,21 @@ public partial class MainWindow
         SyncCompactChat();
     }
 
-    void AddUserBubble(string text, IReadOnlyList<Attachment> attachments, bool fromVoice)
+    void AddUserBubble(string text, IReadOnlyList<Attachment> attachments, bool fromVoice, JsonArray? workspaceFiles = null, string? originalTranscript = null)
     {
         ReleaseStickyProgress();
         FlushTurnFiles();
         _chatView.ChangeCards.Clear();
-        _chatView.FileEditGroups.Clear();
+        ResetProgressStep();
         _chatView.LastStopNotice = null;
         _chatView.Progress = null;
         _chatView.ProgressHint = null;
         _chatView.PendingPlan = null;
-        _chatView.NextActions = [];
-        ResetProgressStep();
         _chatView.ToolRows.Clear();
         _chatView.TurnPictures = [];
+        _chatView.UpdateTranscript = null;
         var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new(64, 8, 0, 8) };
-        if (attachments.Count > 0)
+        if (attachments.Count > 0 || workspaceFiles is { Count: > 0 })
         {
             var pictures = AttachmentPictures(attachments);
             var files = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
@@ -102,8 +97,19 @@ public partial class MainWindow
             {
                 bool image = attachment.Kind == AttachmentKind.Image;
                 var chip = _links.FileChip(attachment.Path, attachment.Name, image ? path => ShowPicture(path, pictures) : null,
-                    image ? [FileActions.Item(Tr("Прикрепить к новому сообщению", "Attach to a new message"), Glyphs.Picture, () => _ = AddAttachmentsAsync([attachment.Path]))] : []);
+                    image ? [FileActions.Item(Tr("Прикрепить к новому сообщению", "Attach to a new message"), Glyphs.Picture, () => AddAttachments([attachment.Path]))] : []);
                 chip.Margin = new(6, 0, 0, 6);
+                files.Children.Add(chip);
+            }
+            foreach (var reference in workspaceFiles ?? [])
+            {
+                if (SharpServer.FileInWorkspace(Str(reference) ?? "") is not { } file) continue;
+                var chip = new Button
+                {
+                    Style = Theme.Style("FileChip"), Content = file.Name, Margin = new(6, 0, 0, 6),
+                    ToolTip = Tr("Скачать с сервера", "Download from server"),
+                };
+                chip.Click += (_, _) => _ = SaveWorkspaceFileAsync(file);
                 files.Children.Add(chip);
             }
             stack.Children.Add(files);
@@ -112,16 +118,24 @@ public partial class MainWindow
         {
             var measure = new TextBlock { Text = text, FontFamily = Theme.Ui, FontSize = 14 + ChatTextSize.Extra };
             measure.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            var userText = new System.Windows.Documents.Run(text);
             var body = ReadOnlyChatText(new System.Windows.Documents.FlowDocument(
-                new System.Windows.Documents.Paragraph(new System.Windows.Documents.Run(text)) { Margin = new(0) })
+                new System.Windows.Documents.Paragraph(userText) { Margin = new(0) })
             {
                 FontFamily = Theme.Ui, FontSize = 14 + ChatTextSize.Extra, PagePadding = new(0), LineHeight = 23 + ChatTextSize.Extra,
                 LineStackingStrategy = LineStackingStrategy.MaxHeight,
             }.Paint(System.Windows.Documents.FlowDocument.ForegroundProperty, "UserBubbleText"), Tr("Сообщение пользователя", "User message"));
             var menu = new ContextMenu();
             menu.Items.Add(FileActions.Item(Tr("Копировать", "Copy"), Glyphs.Copy,
-                () => TextClipboard.SetText(body.Selection.IsEmpty ? text : body.Selection.Text), "Ctrl+C"));
-            menu.Items.Add(FileActions.Item(Tr("Вставить в поле ввода", "Insert into composer"), Glyphs.Edit, () => PutIntoInput(text)));
+                () => TextClipboard.SetText(body.Selection.IsEmpty ? userText.Text : body.Selection.Text), "Ctrl+C"));
+            menu.Items.Add(FileActions.Item(Tr("Вставить в поле ввода", "Insert into composer"), Glyphs.Edit, () => PutIntoInput(userText.Text)));
+            if (fromVoice)
+            {
+                var original = originalTranscript ?? text;
+                var copyOriginal = FileActions.Item(Tr("Копировать исходную расшифровку", "Copy original transcript"), null, () => TextClipboard.SetText(original));
+                menu.Items.Add(copyOriginal);
+                menu.Opened += (_, _) => copyOriginal.Visibility = VisibleIf(original != userText.Text);
+            }
             body.ContextMenu = menu;
             var bubble = new Border
             {
@@ -130,6 +144,12 @@ public partial class MainWindow
             };
             bubble.SetResourceReference(BackgroundProperty, "UserBubble");
             stack.Children.Add(bubble);
+            if (fromVoice) _chatView.UpdateTranscript = corrected =>
+            {
+                userText.Text = measure.Text = corrected;
+                measure.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+                bubble.MaxWidth = Math.Min(515, Math.Ceiling(measure.DesiredSize.Width) + 34);
+            };
         }
         if (fromVoice) stack.Children.Add(new TextBlock { Text = Tr("Голос", "Voice"), Style = Theme.Style("VoiceTaskLabel"), HorizontalAlignment = HorizontalAlignment.Right });
         AppendToChat(stack);
@@ -168,11 +188,13 @@ public partial class MainWindow
     {
         NextActionPanel.Children.Clear();
         if (_cts != null || !_agent.WorkMode) return;
-        foreach (var action in _chatView.NextActions)
+        foreach (var action in _agent.NextActions)
         {
             var button = new Button
             {
-                Style = Theme.Style("FileChip"), Margin = new(0, 0, 6, 4), MaxWidth = 260,
+                Style = Theme.Style("FileChip"), Margin = new(0, 0, 6, 4), ToolTip = action,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 Content = new TextBlock { Text = action, TextTrimming = TextTrimming.CharacterEllipsis },
             };
             AutomationProperties.SetName(button, action);
@@ -190,7 +212,7 @@ public partial class MainWindow
         var box = new RichTextBox
         {
             Document = content, IsReadOnly = true, IsDocumentEnabled = true, IsReadOnlyCaretVisible = false, IsTabStop = false,
-            AutoWordSelection = false, IsInactiveSelectionHighlightEnabled = true,
+            AutoWordSelection = false, IsInactiveSelectionHighlightEnabled = false,
             // The editor insets its text by 5 on each side; the negative margin puts it on the column edge.
             Background = Brushes.Transparent, BorderThickness = new(0), Padding = new(0), Margin = new(-5, 0, -5, 0),
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
@@ -228,7 +250,7 @@ public partial class MainWindow
 
     static TextBlock BlockLabel(string text) => new TextBlock { Text = text, FontSize = 12 }.Paint(ForegroundProperty, "TextDim");
 
-    StackPanel AnswerView(string markdown, DateTimeOffset? sentAt)
+    StackPanel AnswerView(string markdown, DateTimeOffset? sentAt, ServerConversation.LocalReplySource? localReply)
     {
         var document = ChatText(markdown, "Text", Tr("Ответ агента", "Agent response"));
         var copyHint = Tr("Скопировать ответ", "Copy response");
@@ -240,6 +262,17 @@ public partial class MainWindow
         var menu = new ContextMenu();
         menu.Items.Add(copySelection);
         menu.Items.Add(FileActions.Item(Tr("Копировать ответ целиком", "Copy full response"), null, () => ChatLinks.CopyWithFeedback(copy, markdown, copyHint)));
+        if (localReply is { } source)
+        {
+            var owner = _agent;
+            var handoff = FileActions.Item(Tr("Передать запрос Hermes", "Send request to Hermes"), null, () =>
+            {
+                if (_agent == owner && !ChatSubmitBusy && _cts == null)
+                    _ = SubmitTaskAsync(source.Text, [], owner.Model, source.Voice, retryOf: source.RunId);
+            });
+            menu.Items.Add(handoff);
+            menu.Opened += (_, _) => handoff.IsEnabled = _agent == owner && !ChatSubmitBusy && _cts == null;
+        }
         menu.Items.Add(new Separator());
         menu.Items.Add(FileActions.Item(Tr("Выделить всё", "Select all"), null, () =>
         {
@@ -248,7 +281,7 @@ public partial class MainWindow
         }, "Ctrl+A"));
         menu.Opened += (_, _) => copySelection.IsEnabled = !document.Selection.IsEmpty;
         document.ContextMenu = menu;
-        var footer = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(0, 4, 0, 0), Children = { copy, ReadAloudButton(document) } };
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(0, 4, 0, 0), Children = { copy, ReadAloudButton(document, markdown) } };
         footer.Children.Add(new TextBlock
         {
             Text = sentAt?.ToLocalTime().ToString("HH:mm", UiLanguage.Culture) ?? "—",
@@ -258,9 +291,9 @@ public partial class MainWindow
         return new StackPanel { Margin = new(0, 8, 0, 8), Children = { document, footer } };
     }
 
-    void AddAssistantMessage(string markdown, DateTimeOffset? sentAt)
+    void AddAssistantMessage(string markdown, DateTimeOffset? sentAt, ServerConversation.LocalReplySource? localReply)
     {
-        var panel = AnswerView(markdown, sentAt);
+        var panel = AnswerView(markdown, sentAt, localReply);
         AppendToChat(panel);
         _chatView.LastAnswer = panel;
     }
@@ -356,7 +389,7 @@ public partial class MainWindow
         {
             ErrorFix.Retry when _agent.CanContinue => (Tr("Повторить", "Retry"), () => _ = RetryAsync()),
             ErrorFix.Settings => (Tr("Открыть настройки", "Open settings"), ShowKeySettings),
-            ErrorFix.Usage => (Tr("Управлять использованием", "Manage usage"), () => FileActions.OpenUrl(ChatGptClient.UsageUrl)),
+            ErrorFix.Usage => (Tr("Управлять использованием", "Manage usage"), () => FileActions.OpenUrl("https://chatgpt.com/settings/usage")),
             _ => null,
         };
         if (action is { } fixIt)
@@ -402,30 +435,18 @@ public partial class MainWindow
         }
     }
 
-    void ShowStop(string reason)
-    {
-        if (!AgentRunner.IsRunLimitPause(reason))
-        {
-            AddNotice(reason, warning: true, inProgress: false);
-            return;
-        }
-        var title = Tr("Задача на паузе", "Task paused");
-        FinishProgress(title);
-        _chatView.Progress = null;
-        _chatView.ProgressHint = null;
-        if (!_suppressAnimation) _compactChat?.SetStatus(title);
-    }
-
+    void ShowStop(string reason) => AddNotice(reason, warning: true, inProgress: false);
     void OnToolCallStarted(ToolCallEvent e)
     {
         FlushModelProgress();
+        ClearReconnect();
         if (ToolStatus(e) is { } status)
         {
             _chatView.ActiveTools[e.Id] = status;
             UpdateWorkStatus();
         }
         if (e.Name == "update_plan") _chatView.PendingPlan = e;
-        else AddToolRow(e.Id, e.Name, e.ArgumentsJson);
+        else AddToolRow(e.Id, e.Name, e.ArgumentsJson, e.Preview);
     }
 
     static string? ToolStatus(ToolCallEvent e)
@@ -441,7 +462,7 @@ public partial class MainWindow
             "copy_path" => Tr("Копирование файлов…", "Copying files…"),
             "move_path" => Tr("Перемещение файлов…", "Moving files…"),
             "delete_path" => Tr("Удаление файлов…", "Deleting files…"),
-            "exec_command" => Tr("Выполнение команды…", "Running command…"),
+            "exec_command" or "terminal" => Tr("Выполнение команды…", "Running command…"),
             "run_plugin" => Tr("Выполнение плагина…", "Running plugin…"),
             ScriptRegistry.Name => Tr("Локальный сценарий…", "Local script…"),
             LocalTestTools.Name => Tr("Локальные проверки…", "Local checks…"),
@@ -450,7 +471,6 @@ public partial class MainWindow
             ToolOutputStore.Name => Tr("Дочитываю сохранённый результат…", "Reading the saved result…"),
             LocalContractEngine.Name => Tr("Проверяю, выполнены ли условия задачи…", "Checking whether the task meets its requirements…"),
             AgentKnowledge.Name => Tr("Работа с базой знаний…", "Working with project knowledge…"),
-            BrowserTools.Name => Tr("Чтение страницы…", "Reading the page…"),
             WebResearch.Name => Tr("Поиск в интернете…", "Searching the web…"),
             "generate_image" => Tr("Создание изображения…", "Generating image…"),
             "open_path" => Tr("Открытие файла или ссылки…", "Opening file or link…"),
@@ -464,6 +484,7 @@ public partial class MainWindow
 
     void OnToolCallFinished(ToolResultEvent e, long finishedAt)
     {
+        ClearReconnect();
         if (_chatView.ActiveTools.Remove(e.Id, out var status))
         {
             if (_chatView.ActiveTools.Count == 0) _chatView.FinishedToolStatus = (status, finishedAt + ToolStatusGraceMs);
@@ -514,7 +535,6 @@ public partial class MainWindow
             LocalContractEngine.Name => Describe(tool).Label,
             AgentKnowledge.Name => Tr("База проверенных решений", "Verified solutions"),
             WebResearch.Name => Describe(tool).Label,
-            BrowserTools.Name => Get("action") == "research" ? Tr("Ищу документацию", "Finding documentation") : Tr("Проверяю страницу", "Checking the page"),
             "use_plugin" => Tr("Открываю плагин ", "Opening plugin ") + Get("name"),
             "generate_image" => Tr("Рисую изображение", "Generating an image"),
             "get_system_info" => Tr("Смотрю сведения о системе", "Checking system information"),
@@ -568,7 +588,6 @@ public partial class MainWindow
         "local_batch" => (Glyphs.Check, Tr("Пакет локальных проверок", "Batch of local checks")),
         ToolOutputStore.Name => (Glyphs.View, Tr("Чтение сохранённого результата", "Read saved tool output")),
         AgentKnowledge.Name => (Glyphs.Info, Tr("Проверенные решения", "Verified solutions")),
-        BrowserTools.Name => (Glyphs.View, Tr("Встроенный браузер", "Built-in browser")),
         WebResearch.Name => (Glyphs.Globe, Tr("Поиск в интернете", "Web search")),
         "list_directory" => (Glyphs.Folder, Tr("Просмотр папки", "List directory")),
         "get_file_info" => (Glyphs.Info, Tr("Сведения о файле", "File information")),
@@ -583,8 +602,8 @@ public partial class MainWindow
         ComputerInventory.FindFolders => (Glyphs.Search, Tr("Поиск папок на компьютере", "Search folders on the computer")),
         ComputerInventory.ListApps => (Glyphs.View, Tr("Список приложений Windows", "Windows application list")),
         HardwarePorts.Name => (Glyphs.View, Tr("Аппаратные порты", "Hardware ports")),
-        "exec_command" => (Glyphs.Terminal, Tr("Команда", "Command")),
-        PatchTool.Name => (Glyphs.Edit, Tr("Патч файлов", "File patch")),
+        "exec_command" or "run_command" or "terminal" => (Glyphs.Terminal, Tr("Команда", "Command")),
+        PatchTool.Name or "patch" => (Glyphs.Edit, Tr("Патч файлов", "File patch")),
         "read_log" => (Glyphs.Terminal, Tr("Журнал команды", "Command log")),
         "open_path" => (Glyphs.Open, Tr("Открытие", "Open")),
         "get_system_info" => (Glyphs.Info, Tr("Сведения о системе", "System information")),
@@ -596,24 +615,16 @@ public partial class MainWindow
         "update_plan" => (Glyphs.Check, Tr("План", "Plan")),
         ComputerTools.Name => (Glyphs.Open, Tr("Управление программой", "Application control")),
         ComputerTools.AppName => (Glyphs.Open, Tr("Проверка приложения", "Application check")),
+        _ when tool.EndsWith("_project_read", StringComparison.Ordinal) => (Glyphs.View, Tr("Чтение файла проекта", "Read project file")),
+        _ when tool.EndsWith("_project_list", StringComparison.Ordinal) => (Glyphs.Folder, Tr("Просмотр проекта", "List project directory")),
+        _ when tool.EndsWith("_project_patch", StringComparison.Ordinal) => (Glyphs.Edit, Tr("Правка файлов проекта", "Edit project files")),
+        _ when tool.EndsWith("_project_command", StringComparison.Ordinal) => (Glyphs.Terminal, Tr("Команда PowerShell", "PowerShell command")),
+        _ when tool.EndsWith("_computer", StringComparison.Ordinal) => (Glyphs.Open, Tr("Управление программой", "Application control")),
         _ => (Glyphs.Tool, Tr("Действие агента", "Agent action")),
     };
 
-    ProgressSection? AddToolRowProgress(string name, string? path, UIElement item)
+    ToolRow AddToolRow(string id, string name, string argumentsJson, string? preview = null)
     {
-        if (name is not ("write_file" or "edit_file") || path == null)
-            return AddProgressTool(name, item);
-        var progress = EnsureProgress();
-        if (!_chatView.FileEditGroups.TryGetValue(path, out var group))
-            group = _chatView.FileEditGroups[path] = ProgressSection.Collapsed(Tr("Правки файла · ", "File edits · ") + ShortName(path), Glyphs.Edit, progress.Items);
-        group.Items.Children.Add(item);
-        group.SetTitle(Tr($"Правки файла · {ShortName(path)} · {group.Items.Children.Count}", $"File edits · {ShortName(path)} · {group.Items.Children.Count}"));
-        return group;
-    }
-
-    ToolRow AddToolRow(string id, string name, string argumentsJson, string? completedCommand = null)
-    {
-        if (!ComputerTools.IsControl(name) && _chatView.Progress is { } progress) progress.Computer = null;
         if (name == "exec_command" && ArgumentOf(argumentsJson, "session_id") is { } session)
         {
             var pending = ShellTools.Sessions.Running(session);
@@ -646,8 +657,10 @@ public partial class MainWindow
             DockPanel.SetDock(tail, Dock.Right);
             header.Children.Add(tail);
         }
-        var command = name == "exec_command" ? CommandText(argumentsJson, completedCommand) : null;
+        var command = name is "exec_command" or "run_command" or "terminal" || name.EndsWith("_project_command", StringComparison.Ordinal)
+            ? CommandText(argumentsJson, preview) : null;
         var subject = MakeSubject(name, argumentsJson, command);
+        if (subject == null && !string.IsNullOrWhiteSpace(preview)) subject = ToolPreview(OneLine(preview));
         if (subject != null) header.Children.Add(subject);
         var root = new StackPanel { Children = { header } };
         var row = new ToolRow(id, name, argumentsJson, root, header, running, status, expand)
@@ -657,7 +670,9 @@ public partial class MainWindow
         header.MouseLeftButtonUp += (_, _) => ToggleDetails(row);
         expand.Click += (_, _) => ToggleDetails(row);
         _chatView.ToolRows[id] = row;
-        row.Group = AddToolRowProgress(name, row.FilePath, root);
+        var detail = DescribeToolSubject(name, argumentsJson, command).Text;
+        if (string.IsNullOrWhiteSpace(detail)) detail = OneLine(preview);
+        row.Group = AddProgressTool(glyph, string.IsNullOrWhiteSpace(detail) ? label : $"{label} {detail}", root);
         return row;
     }
 
@@ -694,11 +709,13 @@ public partial class MainWindow
     {
         var subject = DescribeToolSubject(tool, argumentsJson, command);
         if (subject.File is { } file) return _links.FileRef(file, subject.Text);
-        return string.IsNullOrWhiteSpace(subject.Text) ? null : new TextBlock
-        {
-            Text = subject.Text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
-        }.Paint(ForegroundProperty, "TextMuted");
+        return string.IsNullOrWhiteSpace(subject.Text) ? null : ToolPreview(subject.Text);
     }
+
+    static TextBlock ToolPreview(string? text) => new TextBlock
+    {
+        Text = text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
+    }.Paint(ForegroundProperty, "TextMuted");
 
     ToolSubject DescribeToolSubject(string tool, string argumentsJson, string? command, bool forOverlay = false)
     {
@@ -708,8 +725,9 @@ public partial class MainWindow
         ToolSubject FileSubject(string? path) => new(ShortName(path), ResolvePath(path));
         return tool switch
         {
-            "exec_command" => new(!string.IsNullOrWhiteSpace(command) ? Preview(command) :
+            "exec_command" or "run_command" or "terminal" => new(!string.IsNullOrWhiteSpace(command) ? Preview(command) :
                 Get("session_id") is { Length: > 0 } ? Tr("Получение результата", "Waiting for the result") : null),
+            _ when tool.EndsWith("_project_command", StringComparison.Ordinal) => new(Preview(command)),
             "search_files" => new(Preview(Get("pattern"))),
             "search_text" => new(Preview(Get("query")) is { Length: > 0 } query ? query : Tr("Запрос без текста", "Empty search query")),
             LocalResearchEngine.Name when Get("action") == "search" => new(Preview(Get("query"))),
@@ -743,13 +761,13 @@ public partial class MainWindow
                 ? Tr("Пакет выполнен частично", "Batch partially completed")
                 : "Команда завершилась с ошибкой или по таймауту — раскройте подробности";
             var line = output.Split('\n')[0].Trim();
-            if (!line.StartsWith(CommandLog.ExitPrefix, StringComparison.Ordinal))
+            if (isError) row.Group?.ShowError(Tr("Ошибка", "Error"));
+            if (line.Length > 0 && !line.StartsWith(CommandLog.ExitPrefix, StringComparison.Ordinal))
             {
                 row.Root.Children.Add(new TextBlock
                 {
                     Text = Shorten(line, 220), TextWrapping = TextWrapping.Wrap, Margin = new(24, 0, 0, 6),
                 }.Paint(ForegroundProperty, isError ? "DangerText" : "Warning"));
-                if (isError) row.Group?.ShowError(Shorten(line, 100));
             }
         }
         else if (row.Name is "move_path" or "copy_path" && ResultTarget(output) is { } target)
@@ -794,7 +812,7 @@ public partial class MainWindow
         }
         if (!isError && change != null) NoteProduced(change.Path, row.Diff, change.Created, change, undone);
         else if (!isError && !isWarning && Produced(row.Name, row.ArgumentsJson, row.FilePath, output) is { } produced) NoteProduced(produced.Path, row.Diff, produced.Created, null, undone);
-        row.Expand.Visibility = Visibility.Visible;
+        row.Expand.Visibility = VisibleIf(row.Diff != null || !string.IsNullOrWhiteSpace(row.Output));
         ShowExpandState(row, open: false);
     }
 
@@ -872,7 +890,7 @@ public partial class MainWindow
 
     void ToggleDetails(ToolRow row)
     {
-        if (row.Output is not { } output) return;
+        if (row.Output is not { } output || !IsShown(row.Expand)) return;
         if (row.Details == null && row.Name == WebResearch.Name)
         {
             var links = new StackPanel { Margin = new(24, 4, 0, 8) };
@@ -922,12 +940,15 @@ public partial class MainWindow
                     output = Regex.Replace(output, @"(?m)^(Команда [1-6]\r?\n)" + CommandLog.ExitPrefix + @"-?\d+\r?\n", "$1");
             }
             var command = row.CommandText;
-            bool hasCommand = row.Name == "exec_command" && ArgumentOf(row.ArgumentsJson, "command") != null;
-            var raw = SelectableText(KeepEnds(hasCommand ? output : Tr($"Параметры:\n{PrettyJson(row.ArgumentsJson)}\n\nРезультат:\n{output}", $"Parameters:\n{PrettyJson(row.ArgumentsJson)}\n\nResult:\n{output}"), 16_000),
+            bool hasCommand = row.Name is "exec_command" or "run_command" or "terminal" && command != null;
+            var parameters = !hasCommand && ParseObject(row.ArgumentsJson) is { Count: > 0 }
+                ? Tr("Параметры:\n", "Parameters:\n") + PrettyJson(row.ArgumentsJson) + "\n\n" : "";
+            var raw = SelectableText(KeepEnds(parameters + output, 16_000),
                 "TextSoft", mono: true, fontSize: 12.5);
             raw.MaxHeight = 360;
             raw.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-            var code = new StackPanel { Margin = new(0, 8, 0, 0), Children = { raw } };
+            var code = new StackPanel { Margin = new(0, 8, 0, 0) };
+            if (!string.IsNullOrWhiteSpace(parameters + output)) code.Children.Add(raw);
             if (command != null)
             {
                 var line = SelectableText("$ " + command, "Text", mono: true, fontSize: 12.5);
@@ -1001,94 +1022,28 @@ public partial class MainWindow
         _suppressAnimation = true;
         try
         {
-            var messages = history.OfType<JsonObject>().ToArray();
-            for (int i = 0; i < messages.Length; i++)
+            for (int i = 0; i < history.Count; i++)
             {
-                if (i > 0) RenderModelChanges(messages[i - 1]);
-                var m = messages[i];
-                var role = JsonUtil.Str(m["role"]);
-                if (role == "user")
+                if (history[i] is not JsonObject message) continue;
+                var text = Str(message["content"]) ?? "";
+                if (ChatPresentation.Role(message) == "user")
                 {
                     FinishTurn();
-                    AddUserBubble(AgentRunner.ExtractText(m["content"]) ?? "", Attachment.ListFrom(m), AgentRunner.FromVoice(m));
-                    ((_chatView.Target ?? ChatPanel).Children[^1]).SetValue(SearchMessageProperty, start + i);
+                    AddUserBubble(text, [], ChatPresentation.FromVoice(message), message[ServerConversation.WorkspaceFiles] as JsonArray,
+                        Str(message[ChatPresentation.MetaField]?["original_transcript"]));
+                    (_chatView.Target ?? ChatPanel).Children[^1].SetValue(SearchMessageProperty, start + i);
                 }
-                else if (role == "assistant")
+                else if (ChatPresentation.Role(message) == "assistant")
                 {
-                    ResetProgressStep();
-                    OnModelProgress(AgentRunner.ProgressOf(m));
-                    var sentAt = AgentRunner.SentAtOf(m);
-                    var text = AgentRunner.ExtractText(m["content"])?.Trim() ?? "";
-                    if (m["tool_calls"] is JsonArray { Count: > 0 } calls)
-                    {
-                        if (text.Length > 0)
-                        {
-                            var content = ProgressText(text, Tr("Промежуточное сообщение", "Interim message"));
-                            content.SetValue(SearchMessageProperty, start + i);
-                            AddProgressItem(content);
-                        }
-                        var results = messages.Skip(i + 1).TakeWhile(next => JsonUtil.Str(next["role"]) == "tool").ToArray();
-                        foreach (var call in calls.OfType<JsonObject>())
-                        {
-                            var id = JsonUtil.Str(call["id"]) ?? "";
-                            var result = Array.FindLast(results, next => (JsonUtil.Str(next["tool_call_id"]) ?? "") == id);
-                            var meta = result?[AgentRunner.MetaField] as JsonObject;
-                            if (JsonUtil.Bool(meta?["read_reused"]) == true || JsonUtil.Bool(meta?["action_reused"]) == true) continue;
-                            var function = call["function"] as JsonObject;
-                            var name = JsonUtil.Str(function?["name"]) ?? "?";
-                            if (name == "run_command") name = "exec_command";
-                            var arguments = JsonUtil.Str(function?["arguments"]) ?? "{}";
-                            var output = JsonUtil.Str(result?["content"]) ?? "";
-                            bool isError = JsonUtil.Bool(meta?["command_restricted"]) == true || ToolRegistry.IsErrorOutput(output);
-                            if (name == "update_plan")
-                            {
-                                if (result != null) CompletePlan(id, arguments, output, isError);
-                                continue;
-                            }
-                            var row = AddToolRow(id, name, arguments, JsonUtil.Str(meta?["completed_command"]));
-                            if (result == null) continue;
-                            bool warning = name == "local_batch" && ToolRegistry.IsPartialBatch(output) ||
-                                name is "exec_command" or "run_plugin" && ToolRegistry.CommandFailed(output);
-                            CompleteToolRow(row, output, isError, warning, AgentRunner.DiffOf(result),
-                                AgentRunner.FileChangeOf(result), AgentRunner.FileChangeUndone(result));
-                            foreach (var (change, undone) in AgentRunner.PatchChangesOf(result))
-                                NoteProduced(change.Path, FileChanges.NetDiff(_toolContext, change), change.Created, change, undone);
-                        }
-                        continue;
-                    }
-                    var elapsed = AgentRunner.ElapsedOf(m);
-                    if (AgentRunner.ReviewOf(m) != null)
-                    {
-                        var content = ProgressText(text, Tr("Промежуточное сообщение", "Interim message"));
-                        content.SetValue(SearchMessageProperty, start + i);
-                        AddProgressItem(content);
-                    }
-                    else if (text.Length > 0 || elapsed != null)
-                    {
-                        ShowFinalAnswer(text, elapsed, sentAt, AgentRunner.NextActionsOf(m));
-                        if (text.Length > 0) _chatView.LastAnswer?.SetValue(SearchMessageProperty, start + i);
-                    }
+                    ShowFinalAnswer(text, ChatPresentation.ElapsedOf(message), ChatPresentation.SentAtOf(message), ServerConversation.SavedLocalSource(message));
+                    _chatView.LastAnswer?.SetValue(SearchMessageProperty, start + i);
                 }
-                if (AgentRunner.StopReasonOf(m) is { } stop) ShowStop(stop);
+                if (Str(message[ChatPresentation.MetaField]?["status"]) is { } status) ShowStop(ServerConversation.StatusText(status));
             }
-            if (messages.Length > 0) RenderModelChanges(messages[^1]);
             FinishTurn();
         }
-        finally
-        {
-            _suppressAnimation = wasSuppressed;
-        }
+        finally { _suppressAnimation = wasSuppressed; }
     }
-
-    void RenderModelChanges(JsonObject message)
-    {
-        foreach (var (previous, current) in AgentRunner.ModelChangesOf(message))
-        {
-            FinishTurn();
-            AddModelChange(previous, current);
-        }
-    }
-
     void CopyLastAnswer_Click(object sender, RoutedEventArgs e)
     {
         var last = _agent.LastAnswerText();
@@ -1161,7 +1116,7 @@ public partial class MainWindow
         if (e.VerticalChange != 0 && e.ExtentHeightChange == 0 && _chatMotion == null) CheckHistory(older: e.VerticalChange < 0);
         UpdateStickyProgress();
         if (IsShown(ChatStickyHost) && (e.ViewportHeightChange != 0 || e.ViewportWidthChange != 0)) UpdateStickyClip();
-        UpdateScrollDownButton();
+        UpdateScrollOverlays();
     }
 
     void ChatStickyHost_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateStickyClip();

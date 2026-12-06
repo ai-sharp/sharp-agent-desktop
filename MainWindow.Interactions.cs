@@ -2,10 +2,12 @@ namespace SharpAgent;
 
 public partial class MainWindow
 {
-    async Task<string> AskClarificationAsync(AgentRunner agent, Clarification question, CancellationToken ct)
+    async Task<string> AskClarificationAsync(ServerConversation agent, Clarification question, CancellationToken ct)
     {
         var run = _runs[agent];
         var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        run.AnswerQuestion = text => reply.TrySetResult(text);
+        AnnounceTalkTask(agent, question.Question, question.Question, () => !reply.Task.IsCompleted);
         var choices = new StackPanel();
         foreach (var choice in question.Choices)
         {
@@ -49,12 +51,11 @@ public partial class MainWindow
             Style = Theme.Style("Card"), Padding = new(16, 12, 16, 12),
             Child = new ScrollViewer { Content = body, MaxHeight = 320, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
         };
-        run.QuestionFocus = (Button)choices.Children[0];
+        run.QuestionFocus = choices.Children.OfType<Button>().FirstOrDefault() ?? send;
         RefreshComputerProgress(run);
         if (_agent == agent)
         {
             CloseSubagents();
-            ExpandBrowser(false);
             PlaceQuestion();
         }
         RenderChatList();
@@ -65,13 +66,13 @@ public partial class MainWindow
         finally
         {
             run.Question = run.QuestionFocus = null;
+            run.AnswerQuestion = null;
             RefreshComputerProgress(run, immediately: true);
             if (_agent == agent)
             {
                 PlaceQuestion();
                 if (IsActive)
                 {
-                    ExpandBrowser(false);
                     InputBox.Focus();
                 }
                 else if (_compactChat is { IsActive: true } compact) compact.FocusInput();

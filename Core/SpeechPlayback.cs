@@ -11,7 +11,7 @@ static class SpeechPlayback
     [DllImport("winmm.dll")] static extern int waveOutReset(nint device);
     [DllImport("winmm.dll")] static extern int waveOutClose(nint device);
 
-    internal static void Play(short[] pcm, int rate, CancellationToken ct, TalkAudio? capture, Action? started)
+    internal static void Play(short[] pcm, int rate, CancellationToken ct, TalkAudio? capture, Action? started, bool isCue)
     {
         ct.ThrowIfCancellationRequested();
         using var signal = new AutoResetEvent(false);
@@ -29,12 +29,13 @@ static class SpeechPlayback
             Check(waveOutPrepareHeader(device, header, HeaderSize));
             prepared = true;
             started?.Invoke();
-            capture?.BeginPlayback(pcm, rate);
+            capture?.BeginPlayback(pcm, rate, isCue);
             ct.ThrowIfCancellationRequested();
             Check(waveOutWrite(device, header, HeaderSize));
             WaitHandle[] events = [signal, ct.WaitHandle];
             while ((Marshal.ReadInt32(header, FlagsOffset) & HeaderDone) == 0)
                 if (WaitHandle.WaitAny(events) == 1) ct.ThrowIfCancellationRequested();
+            ct.ThrowIfCancellationRequested();
         }
         finally
         {
@@ -42,7 +43,7 @@ static class SpeechPlayback
             {
                 if ((Marshal.ReadInt32(header, FlagsOffset) & HeaderDone) == 0) waveOutReset(device);
                 waveOutUnprepareHeader(device, header, HeaderSize);
-                capture?.EndPlayback();
+                capture?.EndPlayback(isCue);
             }
             waveOutClose(device);
             Marshal.FreeHGlobal(header);

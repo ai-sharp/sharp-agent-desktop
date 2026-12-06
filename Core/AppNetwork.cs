@@ -61,14 +61,15 @@ internal sealed class NetworkRouteException(string message, bool invalidEngine =
 internal static class AppNetwork
 {
     static Route _current = new(new NetworkSettings());
-    static readonly Lazy<BrowserProxy> CommandRelay = new(() => new(commands: true));
+    static readonly Lazy<CommandProxy> CommandRelay = new(() => new());
     static readonly IntPtr EngineJob = CreateEngineJob();
 
     internal static bool CustomRoute => Volatile.Read(ref _current).Settings.Mode is NetworkMode.Proxy or NetworkMode.Vpn;
     internal static CancellationToken RouteLifetime => Volatile.Read(ref _current).Lifetime;
     internal static string? RouteFailure => Volatile.Read(ref _current).Failure;
 
-    internal static async Task<WebProxy> BrowserProxyAsync(CancellationToken ct)
+
+    internal static async Task<WebProxy> CommandProxyAsync(CancellationToken ct)
     {
         var route = Volatile.Read(ref _current);
         return (await route.Connect().WaitAsync(ct).ConfigureAwait(false)).Proxy as WebProxy
@@ -312,7 +313,7 @@ internal static class AppNetwork
                 try { await probe.ConnectAsync(IPAddress.Loopback, number, timeout.Token).ConfigureAwait(false); }
                 catch (SocketException) { }
                 // Another program may grab the freed port first; it must not receive the SOCKS password.
-                if (!probe.Connected || BrowserProxy.Owner(number, ((IPEndPoint)probe.Client.LocalEndPoint!).Port) != process.Id)
+                if (!probe.Connected || CommandProxy.Owner(number, ((IPEndPoint)probe.Client.LocalEndPoint!).Port) != process.Id)
                 {
                     await Task.Delay(100, timeout.Token).ConfigureAwait(false);
                     continue;

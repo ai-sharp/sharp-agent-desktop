@@ -7,17 +7,18 @@ public partial class MainWindow
 {
     const int ExtraPageSize = 32;
     sealed record ExtraEntry(string Text, string? Output = null, string? Log = null, bool Tool = false, bool Warning = false);
-    sealed record ExtraArchive(ExtraEntry[] Entries, List<AgentRunner.PlanItem>? Plan);
+    sealed record ExtraArchive(ExtraEntry[] Entries, List<ChatPresentation.PlanItem>? Plan);
     sealed record ExtraArchiveFile(string Path, long[] Offsets);
 
-    sealed class ExtraTask(AgentRunner owner, string title, TalkTaskStatus voice)
+    sealed class ExtraTask(ServerConversation owner, string title, TalkTaskStatus voice)
     {
-        public AgentRunner Owner { get; } = owner;
+        public ServerConversation Owner { get; } = owner;
         public string Title { get; } = title;
+        public string? ServerId;
         public TalkTaskStatus Voice { get; } = voice;
         public string Status = Tr("Думаю…", "Thinking…");
         public ObservableCollection<ExtraEntry>? Entries = [];
-        public List<AgentRunner.PlanItem>? Plan;
+        public List<ChatPresentation.PlanItem>? Plan;
         public readonly Dictionary<string, int> Tools = [];
         public CancellationTokenSource? Stop;
         public int? Comment;
@@ -39,15 +40,16 @@ public partial class MainWindow
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
     }
 
-    readonly Dictionary<AgentRunner, ObservableCollection<ExtraTask>> _extraTasks = [];
+    readonly Dictionary<string, ObservableCollection<ExtraTask>> _extraTasks = [];
     Window? _extraTaskWindow;
     ContentControl? _extraTaskPage;
     ExtraView? _extraTaskView;
 
     void UpdateExtraTasksButton()
     {
-        int count = _extraTasks.GetValueOrDefault(_agent)?.Count ?? 0;
-        ExtraTasksButton.IsEnabled = count > 0;
+        int count = _extraTasks.GetValueOrDefault(_agent.ChatPath ?? "")?.Count ?? 0;
+        ExtraTasksButton.Visibility = VisibleIf(count > 0);
+        SendExtraTaskMenuItem.IsEnabled = _agent.ChatPath != null;
         ExtraTasksText.Text = Tr($"Доп. задачи · {count}", $"Additional tasks · {count}");
         AutomationProperties.SetItemStatus(ExtraTasksButton, ExtraTasksText.Text);
     }
@@ -65,6 +67,22 @@ public partial class MainWindow
         return list;
     }
 
+    async void SendExtraTask_Click(object sender, RoutedEventArgs e)
+    {
+        if (_agent.ChatPath == null) return;
+        var text = ComposerDraft.Trim();
+        var attachments = _pendingAttachments.ToArray();
+        if (text.Length == 0 && attachments.Length == 0)
+        {
+            ShowToast(Tr("Введите текст задачи в поле сообщения.", "Enter the task in the message field."));
+            return;
+        }
+        if (ModelForRequest() is not { } model) return;
+        ComposerDraft = "";
+        ClearPendingAttachments();
+        await RunExtraTaskAsync(new(text, attachments, true), model);
+    }
+
     void ExtraTasks_Click(object sender, RoutedEventArgs e)
     {
         if (_extraTaskWindow is { } existing)
@@ -72,7 +90,8 @@ public partial class MainWindow
             existing.Activate();
             return;
         }
-        if (!_extraTasks.TryGetValue(_agent, out var tasks) || tasks.Count == 0) return;
+        if (_agent.ChatPath is not { } parent) return;
+        if (!_extraTasks.TryGetValue(parent, out var tasks)) _extraTasks[parent] = tasks = [];
         var list = ExtraList();
         list.Width = 180;
         list.Margin = new(8);
@@ -81,13 +100,11 @@ public partial class MainWindow
         var title = new FrameworkElementFactory(typeof(TextBlock));
         title.SetBinding(TextBlock.TextProperty, new Binding(nameof(ExtraTask.Title)));
         title.SetValue(TextBlock.TextWrappingProperty, TextWrapping.Wrap);
-        var source = new FrameworkElementFactory(typeof(TextBlock));
-        source.SetValue(StyleProperty, Theme.Style("VoiceTaskLabel"));
-        source.SetValue(TextBlock.TextProperty, Tr("Голос", "Voice"));
         taskLabel.AppendChild(title);
-        taskLabel.AppendChild(source);
         list.ItemTemplate = new DataTemplate { VisualTree = taskLabel };
         _extraTaskPage = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+        if (tasks.Count == 0) _extraTaskPage.Content = new TextBlock { Margin = new(12), TextWrapping = TextWrapping.Wrap,
+            Text = Tr("Введите сообщение и выберите «Отправить как доп. задачу» в меню кнопки «+».", "Write a message and choose Send as additional task from the + menu.") };
         var window = _extraTaskWindow = new Window
         {
             Title = Tr("Дополнительные задачи", "Additional tasks"), Owner = ActiveChatWindow,
@@ -182,25 +199,61 @@ public partial class MainWindow
         if (task.Plan is { } plan) view.Progress.SetPlan(plan, animate: task.Stop != null);
     }
 
-    void SetExtraPlan(ExtraTask task, List<AgentRunner.PlanItem> plan)
+    void SetExtraPlan(ExtraTask task, List<ChatPresentation.PlanItem> plan)
     {
         task.Plan = plan.Select(item => item with { Step = VoiceDetail(item.Step, 400) ?? Tr("Шаг плана", "Plan step") }).ToList();
         RefreshExtraStatus(task);
     }
 
-    async Task RunExtraTaskAsync(TalkInput input, string model)
+    async Task RestoreExtraTasksAsync(ServerConversation owner)
     {
-        var agent = CreateAgent(temporary: true);
+        if (owner.ChatPath is not { } parent) return;
+        try
+        {
+            if (await owner.Session.GetAsync($"chats/{parent}/tasks") is not JsonArray tasks || _server != owner.Session) return;
+            foreach (var chat in tasks.OfType<JsonObject>())
+            {
+                if (Str(chat["id"]) is not { } id || _extraTasks.GetValueOrDefault(parent)?.Any(task => task.ServerId == id) == true) continue;
+                var agent = CreateAgent(temporary: true, inheritWorkspace: true);
+                await agent.OpenAsync(id);
+                if (_server != owner.Session) return;
+                if (_extraTasks.GetValueOrDefault(parent)?.Any(task => task.ServerId == id) != true)
+                    _ = RunExtraTaskAsync(null, "", owner, agent);
+            }
+        }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or OperationCanceledException) { App.LogError(ex); }
+    }
+
+    async Task RunExtraTaskAsync(TalkInput? input, string model, ServerConversation? owner = null, ServerConversation? stored = null)
+    {
+        owner ??= _agent;
+        if (owner.ChatPath is not { } parent)
+        {
+            ShowToast(Tr("Сначала отправьте сообщение в чат.", "Send a message in the chat first."), ToastKind.Warning);
+            return;
+        }
+        var agent = stored ?? CreateAgent(temporary: true, inheritWorkspace: true);
+        agent.ParentChat = parent;
         agent.ClarifyAsync = null;
         var voice = new TalkTaskStatus();
-        var task = new ExtraTask(_agent, VoiceDetail(input.Text, 110) ?? Tr("Дополнительная задача", "Additional task"), voice);
+        var title = stored?.DisplayTitle ?? VoiceDetail(input?.TaskText?.Split('\n', 2)[0] ?? input?.Text, 110);
+        var task = new ExtraTask(owner, title ?? Tr("Дополнительная задача", "Additional task"), voice) { ServerId = agent.ChatPath };
+        agent.ChatCreated += () => task.ServerId = agent.ChatPath;
+        if (!_extraTasks.TryGetValue(parent, out var tasks)) _extraTasks[parent] = tasks = [];
+        tasks.Add(task);
+        if (_agent == owner) UpdateExtraTasksButton();
+        var entries = task.Entries!;
+        if (stored != null && !agent.HasActiveRun)
+        {
+            task.Status = agent.LastRunStatus == "completed" ? Tr("Выполнено", "Done")
+                : agent.LastRunStatus is { } status ? ServerConversation.StatusText(status) : Tr("Запуск не создан", "No run was created");
+            if (agent.LastAnswerText() is { Length: > 0 } answer) entries.Add(new(answer));
+            else entries.Add(new(task.Status));
+            return;
+        }
         var run = new ChatRun(agent, () => { }) { Extra = task, Voice = voice };
         task.Stop = run.Cancellation;
         _runs.Add(agent, run);
-        if (!_extraTasks.TryGetValue(task.Owner, out var tasks)) _extraTasks[task.Owner] = tasks = [];
-        tasks.Add(task);
-        UpdateExtraTasksButton();
-        var entries = task.Entries!;
         void Status(string text)
         {
             task.Status = text;
@@ -209,8 +262,9 @@ public partial class MainWindow
         agent.ThinkingStarted += () =>
         {
             task.Comment = null;
-            Status(Tr("Думаю…", "Thinking…"));
+            Status(agent.LastRunStatus == "running" ? Tr("Думаю…", "Thinking…") : Tr("В очереди", "Queued"));
         };
+        agent.RunStarted += () => Status(Tr("Думаю…", "Thinking…"));
         agent.ProgressReported += progress =>
         {
             if (VoiceDetail(progress.Commentary, 1_200) is not { } comment) return;
@@ -227,25 +281,27 @@ public partial class MainWindow
         agent.Retrying += (attempt, total) => Status(Tr($"Переподключение {attempt}/{total}", $"Reconnecting {attempt}/{total}"));
         agent.ToolCallStarted += call =>
         {
+            task.Comment = null;
             if (call.Name != "update_plan") Status(Tr("Выполняю инструмент…", "Running a tool…"));
             AddExtraTool(task, entries, call);
         };
         agent.ToolCallFinished += result => FinishExtraTool(task, entries, result);
-        agent.AssistantText += (text, _, _) =>
+        agent.SubagentChanged += child => entries.Add(new(child.Title + " · " + child.Status, child.Result, Tool: true, Warning: child.Failed));
+        agent.AssistantText += (text, _, _, _) =>
         {
             if (VoiceDetail(text, 12_000) is { } answer) entries.Add(new(answer));
         };
-        agent.Notice += text => entries.Add(new(text));
-        agent.Warning += text => entries.Add(new(VoiceDetail(text, 800) ?? Tr("Предупреждение", "Warning"), Warning: true));
-        using (var access = _toolContext.FileAccess.Begin())
+        using (var access = agent.Context.FileAccess.Begin())
             try
             {
-                await agent.RunAsync(input.TaskText ?? input.Text, input.Attachments, model, run.Cancellation.Token, useSelectedModel: true,
-                    replyLanguage: input.Language, fromVoice: true);
+                if (input != null)
+                    await agent.RunAsync(input.TaskText ?? input.Text, input.Attachments, model, run.Cancellation.Token, fromVoice: !input.Typed,
+                        effort: CurrentEffort(), fast: _state.FastMode, improveDictation: input.ImproveDictation);
+                else await agent.ContinueAsync(run.Cancellation.Token);
                 if (voice is { Failure: null, Report: null })
                     voice.Failure = Tr("Агент не вернул итоговый ответ.", "The agent did not return a final answer.");
             }
-            catch (OperationCanceledException) when (run.Cancellation.IsCancellationRequested || run.LimitDeclined)
+            catch (OperationCanceledException) when (run.Cancellation.IsCancellationRequested)
             {
                 voice.Failure = Tr("Задача остановлена.", "Task stopped.");
             }
@@ -263,7 +319,6 @@ public partial class MainWindow
                 FinishTalkTask(agent, voice, run.Cancellation.IsCancellationRequested);
                 run.Cancellation.Dispose();
                 _runs.Remove(agent);
-                if (!AnyRunning && _provider is ChatGptClient && !_chatGpt.PlanAllowed) ApplyProvider();
             }
         _ = ArchiveExtraTaskAsync(task, new([.. entries], task.Plan));
     }

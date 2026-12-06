@@ -32,7 +32,7 @@ static class AppSearch
     static readonly HashSet<string> SkippedFolders = new(StringComparer.OrdinalIgnoreCase)
         { "bin", "obj", "node_modules", "dist", "build", "target", "vendor", "packages", "__pycache__", "auth", "history", "temp", "attachments", "publish" };
 
-    public static (List<SearchMatch> Matches, bool Limited) Find(ToolContext context, ChatStore store, string query, SearchArea area, CancellationToken ct)
+    public static async Task<(List<SearchMatch> Matches, bool Limited)> FindAsync(ToolContext context, SharpServer server, IReadOnlyList<ChatSummary> chats, string query, SearchArea area, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var matches = new List<SearchMatch>();
@@ -47,37 +47,20 @@ static class AppSearch
         }
         if (Includes(SearchArea.Chats))
         {
-            foreach (var file in store.ListChatFiles())
+            foreach (var chat in chats.OrderByDescending(chat => chat.Updated))
             {
                 ct.ThrowIfCancellationRequested();
-                if (matches.Count >= MaxResults) { limited = true; break; }
-                try
+                if (matches.Count >= (query.Length == 0 ? 10 : MaxResults)) { limited = query.Length > 0; break; }
+                var snippet = "";
+                if (!Matches(chat.Title))
                 {
-                    var summary = ChatStore.Summaries([file]).FirstOrDefault();
-                    if (summary == null) continue;
-                    string snippet = "";
-                    int messageIndex = -1;
-                    if (query.Length > 0)
-                    {
-                        if (file.Length > 32 * 1024 * 1024 && !ChatJournal.IsJournal(file.FullName)) limited = true;
-                        else
-                        {
-                            foreach (var (position, message) in store.ReadMessages(file.FullName, textOnly: true))
-                            {
-                                ct.ThrowIfCancellationRequested();
-                                if (AgentRunner.Role(message) is not ("user" or "assistant") || !Matches(AgentRunner.ExtractText(message["content"]) ?? "")) continue;
-                                messageIndex = position;
-                                snippet = Excerpt(AgentRunner.ExtractText(message["content"]) ?? "", query);
-                                break;
-                            }
-                        }
-                        if (messageIndex < 0 && !Matches(summary.Title)) continue;
-                    }
-                    matches.Add(new(SearchArea.Chats, summary.Title, summary.Updated.ToString("d MMM", UiLanguage.Culture), file.FullName,
-                        snippet, MessageIndex: messageIndex, Query: query));
-                    if (query.Length == 0 && matches.Count >= 10) break;
+                    var history = await ServerConversation.ReadRunsAsync(server, chat.Path, ct);
+                    var match = history.SelectMany(run => new[] { ServerConversation.DisplayInput(Str(run["input"]) ?? ""), Str(run["output"]) ?? "" })
+                        .FirstOrDefault(Matches);
+                    if (match == null) continue;
+                    snippet = Excerpt(match, query);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+                matches.Add(new(SearchArea.Chats, chat.Title, chat.Updated.ToString("d MMM", UiLanguage.Culture), chat.Path, snippet, Query: query));
             }
         }
         if (Includes(SearchArea.Files) || Includes(SearchArea.Folders) || query.Length > 0 && Includes(SearchArea.Text))

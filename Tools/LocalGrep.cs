@@ -95,7 +95,7 @@ static class LocalGrep
                     void Append(int at, string text, char separator)
                     {
                         output.Append(Path.GetRelativePath(workDir, file)).Append(separator).Append(at).Append(separator)
-                            .AppendLine(AgentRunner.Clip(text, 12_000));
+                            .AppendLine(ChatPresentation.Clip(text, 12_000));
                         last = at;
                     }
                 }

@@ -15,7 +15,6 @@ static class AppCache
             Prune(AppPaths.CacheFolder, CacheLimit, TimeSpan.FromDays(30));
             Prune(AppPaths.TempFolder, TempLimit, TimeSpan.FromDays(2));
             Prune(AppPaths.LogsFolder, LogLimit, TimeSpan.FromDays(CommandLog.KeepDays), toolsOnly: true);
-            ProjectIndexStore.Trim(AppPaths.DatabaseFolder, CacheLimit);
             LocalResearchEngine.Trim(AppPaths.DatabaseFolder, CacheLimit);
         }
         finally { Volatile.Write(ref _running, 0); }
@@ -24,7 +23,7 @@ static class AppCache
     internal static void CleanupVerificationArtifacts(string project, DateTime? nowUtc = null)
     {
         if (!File.Exists(Path.Combine(project, "SharpAgent.csproj"))) return;
-        var scratch = new DirectoryInfo(Path.Combine(project, ".sharpagent"));
+        var scratch = new DirectoryInfo(Path.Combine(project, AppPaths.ProjectDataDirectory));
         var root = new DirectoryInfo(Path.Combine(scratch.FullName, "tmp"));
         var cutoff = (nowUtc ?? DateTime.UtcNow) - TimeSpan.FromMinutes(10);
         try

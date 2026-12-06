@@ -5,7 +5,6 @@ namespace SharpAgent;
 public partial class MainWindow
 {
     const int MaxAttachments = 20;
-    const long SandboxCopyLimit = 100L * 1024 * 1024;
 
     readonly List<Attachment> _pendingAttachments = [];
     DispatcherTimer? _dropHideTimer;
@@ -17,7 +16,7 @@ public partial class MainWindow
         if (!HasFiles(e.Data)) return;
         e.Handled = true;
         _dropHideTimer?.Stop();
-        if (SettingsOpen || IsShown(SearchLayer))
+        if (_server?.Authenticated != true || SettingsOpen || IsShown(SearchLayer))
         {
             e.Effects = DragDropEffects.None;
             return;
@@ -31,9 +30,7 @@ public partial class MainWindow
         }
         e.Effects = DragDropEffects.Copy;
         if (IsShown(DropOverlay)) return;
-        DropHint.Text = _config.Sandbox
-            ? Tr("Включена песочница: файлы будут скопированы в папку программы, чтобы агент мог с ними работать.", "Sandbox is enabled. Files will be copied into the app folder so the agent can access them.")
-            : Tr("Агент получит пути к файлам и папкам и сможет с ними работать. Изображения модель увидит сама.", "The agent receives file and folder paths. The model can view attached images.");
+        DropHint.Text = Tr("Файлы будут загружены на сервер при отправке.", "Files will be uploaded to the server when you send the message.");
         DropOverlay.Visibility = Visibility.Visible;
     }
 
@@ -50,10 +47,10 @@ public partial class MainWindow
         HideDropOverlay();
         if (!HasFiles(e.Data)) return;
         e.Handled = true;
-        if (!accepted || SettingsOpen || IsShown(SearchLayer) || WaitForChatFile(_chatOperation != null)) return;
+        if (!accepted || _server?.Authenticated != true || SettingsOpen || IsShown(SearchLayer) || WaitForChatFile(_chatOperation != null)) return;
         var paths = AttachmentDropPaths(e.Data);
         if (paths.Length == 0) return;
-        _ = AddAttachmentsAsync(paths);
+        AddAttachments(paths);
         Activate();
         InputBox.Focus();
     }
@@ -102,17 +99,8 @@ public partial class MainWindow
         if (SettingsOpen) return;
         var dialog = new Microsoft.Win32.OpenFileDialog { Title = Tr("Прикрепить файлы", "Attach files"), Multiselect = true, CheckFileExists = true };
         if (Directory.Exists(_toolContext.WorkingDirectory)) dialog.InitialDirectory = _toolContext.WorkingDirectory;
-        if (dialog.ShowDialog(ActiveChatWindow) == true) _ = AddAttachmentsAsync(dialog.FileNames);
+        if (dialog.ShowDialog(ActiveChatWindow) == true) AddAttachments(dialog.FileNames);
         FocusAttachmentInput();
-    }
-
-    void AttachFolder_Click(object sender, RoutedEventArgs e)
-    {
-        if (SettingsOpen) return;
-        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = Tr("Прикрепить папку", "Attach folder"), Multiselect = true };
-        if (Directory.Exists(_toolContext.WorkingDirectory)) dialog.InitialDirectory = _toolContext.WorkingDirectory;
-        if (dialog.ShowDialog(this) == true) _ = AddAttachmentsAsync(dialog.FolderNames);
-        InputBox.Focus();
     }
 
     void InputBox_PreviewCanExecute(object sender, CanExecuteRoutedEventArgs e)
@@ -138,7 +126,7 @@ public partial class MainWindow
             string[] files = Clipboard.ContainsFileDropList() ? [.. Clipboard.GetFileDropList().Cast<string>()]
                 : Clipboard.ContainsImage() && !Clipboard.ContainsText() && SaveClipboardImage() is { } saved ? [saved] : [];
             if (files.Length == 0) return false;
-            _ = AddAttachmentsAsync(files);
+            AddAttachments(files);
         }
         catch (Exception ex)
         {
@@ -162,24 +150,9 @@ public partial class MainWindow
         return path;
     }
 
-    int _attachmentImports;
-
-    async Task AddAttachmentsAsync(IEnumerable<string> paths)
+    void AddAttachments(IEnumerable<string> paths)
     {
-        if (WaitForChatFile(_chatOperation != null)) return;
-        _attachmentImports++;
-        UpdateSendButton();
-        try { await ImportAttachmentsAsync(paths); }
-        finally
-        {
-            _attachmentImports--;
-            UpdateSendButton();
-            if (_talkTasks.ContainsKey(_agent)) _ = Dispatcher.InvokeAsync(StartQueuedTalkTask);
-        }
-    }
-
-    async Task ImportAttachmentsAsync(IEnumerable<string> paths)
-    {
+        if (_server?.Authenticated != true || WaitForChatFile(ChatFileBusy)) return;
         var problems = new List<string>();
         foreach (var raw in paths)
         {
@@ -197,17 +170,15 @@ public partial class MainWindow
                     problems.Add(Tr("секретные файлы программы (.env с ключами, вход в ChatGPT) прикрепить нельзя", "private settings and ChatGPT sign-in files cannot be attached"));
                     continue;
                 }
-                if (_config.Sandbox && !PathHelper.IsInside(path, AppPaths.AppFolder))
+                if (Directory.Exists(path))
                 {
-                    var copy = await CopyIntoSandboxAsync(path, problems);
-                    if (copy == null) continue;
-                    if (_pendingAttachments.Count >= MaxAttachments)
-                    {
-                        File.Delete(copy);
-                        problems.Add(Tr($"к одному сообщению можно приложить не больше {MaxAttachments} файлов", $"you can attach up to {MaxAttachments} files per message"));
-                        break;
-                    }
-                    path = copy;
+                    problems.Add(Tr($"«{name}»: прикрепите файлы из папки.", $"“{name}”: attach individual files from the folder."));
+                    continue;
+                }
+                if (File.Exists(path) && new FileInfo(path).Length is 0 or > 20 * 1024 * 1024)
+                {
+                    problems.Add(Tr($"«{name}»: допустимый размер от 1 байта до 20 МиБ.", $"“{name}”: file size must be between 1 byte and 20 MiB."));
+                    continue;
                 }
                 if (Attachment.FromPath(path) is not { } attachment) problems.Add($"«{name}» не найден");
                 else if (!_pendingAttachments.Any(a => PathHelper.SamePath(a.Path, attachment.Path))) _pendingAttachments.Add(attachment);
@@ -219,33 +190,6 @@ public partial class MainWindow
         }
         RenderPendingAttachments();
         if (problems.Count > 0) ShowToast(Tr("Не всё удалось прикрепить: ", "Some attachments could not be added: ") + string.Join("; ", problems) + ".", ToastKind.Warning);
-    }
-
-    static async Task<string?> CopyIntoSandboxAsync(string source, List<string> problems)
-    {
-        var name = ChatLinks.DisplayName(source);
-        if (Directory.Exists(source))
-        {
-            problems.Add(Tr($"папку «{name}» в песочнице прикрепить нельзя — агент работает только внутри папки программы", $"“{name}” is outside the sandbox and cannot be attached"));
-            return null;
-        }
-        try
-        {
-            var info = new FileInfo(source);
-            if (!info.Exists || info.Length > SandboxCopyLimit)
-            {
-                problems.Add(info.Exists ? $"«{name}» больше {PathHelper.FormatSize(SandboxCopyLimit)} — в песочницу не копируется" : $"«{name}» не найден");
-                return null;
-            }
-            var target = NewAttachmentPath(info.Name);
-            await Task.Run(() => File.Copy(source, target));
-            return target;
-        }
-        catch (Exception ex)
-        {
-            problems.Add($"«{name}»: {ex.Message}");
-            return null;
-        }
     }
 
     void RenderPendingAttachments()

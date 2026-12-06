@@ -25,12 +25,8 @@ Rules for every change to Sharp Agent.
 ## Design
 - UI follows `design/DESIGN.md`: tokens, typography, components and motion. New or changed UI must match it.
 
-## Browser interactions
-- Use Sharp Agent's built-in browser whenever a task requires opening, inspecting, or interacting with a website.
-- Open local development sites in the built-in browser using the full server URL with its actual scheme and port, for example `http://localhost:3000`.
-
 ## Temporary verification artifacts
-- Put temporary build outputs, intermediate files and test stands under `.sharpagent/tmp/<run-id>` in the repository. Use a new 32-character GUID for each run.
+- Put temporary build outputs, intermediate files and test stands under `.agentai/tmp/<run-id>` in the repository. Use a new 32-character GUID for each run.
 - Create a plain ASCII `.verification.lock` file containing the run ID, with no newline, and hold it open with `FileShare.None` throughout the run. Keep saved reports and fixtures outside the temporary folder.
 - Close the lock and move the finished run folder to the Recycle Bin. The app can recover marked folders left by interrupted runs after ten minutes. Check the run folder before finishing and leave only requested deliverables.
 

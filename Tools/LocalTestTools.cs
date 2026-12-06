@@ -20,7 +20,7 @@ static partial class LocalTestTools
             new Prop("path", "string", Tr("Путь к Cobertura XML.", "Path to Cobertura XML.")),
             new Prop("method", "string", Tr("Метод для отчёта покрытия.", "Method to report coverage for.")),
             new Prop("id", "string", Tr("ID сценария из букв ASCII, цифр, - и _.", "Scenario ID using ASCII letters, digits, - or _.")),
-            new Prop("mode", "string", Tr("Сайт или окно.", "Website or window."), Enum: ["browser", "window"]),
+            new Prop("mode", "string", Tr("Окно приложения.", "Application window."), Enum: ["window"]),
             new Prop("suite", "object", Tr("Набор checks с полями target, selector, text, state.", "A checks array with target, selector, text and state.")),
             new Prop("contract", "object", Tr("Контракт с assembly, type, method, parameters, returns и cases (args и expected либо throws).",
                 "Contract with assembly, type, method, parameters, returns and cases (args and expected or throws)."))),
@@ -59,7 +59,7 @@ static partial class LocalTestTools
                 if (!File.Exists(saved) || JsonSerializer.Deserialize<Suite>(await File.ReadAllTextAsync(saved, ct)) is not { } test)
                     throw new ToolException("Такой набор проверок не найден.");
                 Validate(test);
-                return await Replay(test, args.BrowserAllowed, context, ct);
+                return await Replay(test, context, ct);
             default:
                 throw new ToolException("Неизвестное действие тестов.");
         }
@@ -181,47 +181,32 @@ static partial class LocalTestTools
 
     static void Validate(Suite suite)
     {
-        if (suite.Mode is not ("browser" or "window") || suite.Checks.Length is < 1 or > 8 ||
+        if (suite.Mode != "window" || suite.Checks.Length is < 1 or > 8 ||
             suite.Checks.Any(check => string.IsNullOrWhiteSpace(check.Target) || check.Target.Length > 500 ||
                 check.Selector?.Length > 200 || check.Text?.Length > 200 ||
-                (suite.Mode == "browser" ? check.Selector == null && check.Text == null ||
-                    !Uri.TryCreate(check.Target, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0
-                    : check.State is not (null or "visible" or "gone" or "enabled" or "disabled" or "checked" or "unchecked" or "selected") ||
-                      check.State is not (null or "visible" or "gone") && check.Selector == null)))
-            throw new ToolException("Проверьте поля набора. Допускается от одной до восьми проверок окна или страницы.");
+                check.State is not (null or "visible" or "gone" or "enabled" or "disabled" or "checked" or "unchecked" or "selected") ||
+                check.State is not (null or "visible" or "gone") && check.Selector == null))
+            throw new ToolException("Проверьте поля набора. Допускается от одной до восьми проверок окна.");
     }
 
-    static async Task<string> Replay(Suite suite, bool allowBrowser, ToolContext context, CancellationToken ct)
+    static async Task<string> Replay(Suite suite, ToolContext context, CancellationToken ct)
     {
         if (suite.Mode == "window" && (!context.ComputerUse || context.SandboxRoot != null))
             throw new ToolException("Проверка окон требует разрешённого Computer Use.");
-        if (suite.Mode == "browser" && (context.ReadBrowser == null || context.SandboxRoot != null))
-            throw new ToolException("Встроенный браузер недоступен.");
-        if (suite.Mode == "browser" && !allowBrowser)
-            throw new ToolException("Для запуска браузерного теста попросите агента проверить страницу или выполнить этот набор проверок.");
+        if (suite.Mode != "window") throw new ToolException("Проверки встроенного браузера больше не поддерживаются.");
         var windows = new ComputerTools(automationOnly: true);
         List<string> reports = [];
-        string? loaded = null;
         int passed = 0;
         foreach (var check in suite.Checks)
         {
             try
             {
-                if (suite.Mode == "browser")
+                var request = new JsonObject
                 {
-                    var result = await context.ReadBrowser!(loaded == check.Target ? null : check.Target, check.Selector, check.Text, ct);
-                    loaded = check.Target;
-                    if (!result.Matches) throw new ToolException("видимый элемент или текст не найден");
-                }
-                else
-                {
-                    var request = new JsonObject
-                    {
-                        ["action"] = "wait", ["window"] = check.Target, ["element"] = check.Selector,
-                        ["state"] = check.State ?? "visible", ["seconds"] = 4,
-                    };
-                    await windows.RunAsync(new(request) { BrowserAllowed = allowBrowser }, context, ct);
-                }
+                    ["action"] = "wait", ["window"] = check.Target, ["element"] = check.Selector,
+                    ["state"] = check.State ?? "visible", ["seconds"] = 4,
+                };
+                await windows.RunAsync(new(request), context, ct);
                 passed++;
                 reports.Add($"✓ {check.Target} · {check.Selector ?? check.Text ?? check.State}");
             }

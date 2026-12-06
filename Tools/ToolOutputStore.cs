@@ -58,7 +58,7 @@ static class ToolOutputStore
         var status = output[..start];
         output = output[start..];
         var important = CommandLog.Details(output, 1700);
-        return status + reference + "\n" + HistoryCompressor.Excerpt(output, 3300) + (important.Length > 0 ? "\nВажные строки:\n" + important : "");
+        return status + reference + "\n" + ChatPresentation.Excerpt(output, 3300) + (important.Length > 0 ? "\nВажные строки:\n" + important : "");
     }
 
     internal static string? ReferenceOf(string output)

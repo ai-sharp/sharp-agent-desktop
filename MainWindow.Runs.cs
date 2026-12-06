@@ -2,10 +2,10 @@ namespace SharpAgent;
 
 public partial class MainWindow
 {
-    sealed class ChatRun(AgentRunner agent, Action prepare)
+    sealed class ChatRun(ServerConversation agent, Action prepare)
     {
         public readonly CancellationTokenSource Cancellation = new();
-        public readonly ChatHistory.View History = agent.HistoryView;
+        public readonly ServerHistoryView History = agent.HistoryView;
         public readonly List<Action> Events = [];
         public readonly Action Prepare = prepare;
         public Action? Progress;
@@ -13,11 +13,12 @@ public partial class MainWindow
         public bool DeltaUsesTools;
         public TaskCompletionSource? Activated;
         public FrameworkElement? Question, QuestionFocus;
+        public Func<string, bool>? AnswerQuestion;
         public TalkTaskStatus Voice { get; init; } = new();
         public ExtraTask? Extra { get; init; }
         public ConfirmRequest? VoicePermission;
         public bool VoicePermissionAnnounced;
-        public bool LimitDeclined;
+        public bool DiscardTemporary;
         public ComputerRun? Computer;
     }
 
@@ -30,7 +31,7 @@ public partial class MainWindow
         public object? Stream;
     }
 
-    readonly Dictionary<AgentRunner, ChatRun> _runs = [];
+    readonly Dictionary<ServerConversation, ChatRun> _runs = [];
     readonly Dictionary<string, (string Message, ErrorFix Fix)> _chatErrors = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, (string Text, Attachment[] Files)> _chatDrafts = new(StringComparer.OrdinalIgnoreCase);
     ComputerUseOverlay? _computerOverlay;
@@ -39,45 +40,46 @@ public partial class MainWindow
     CancellationTokenSource? _cts => CurrentRun?.Cancellation;
     bool AnyRunning => _runs.Count > 0;
 
-    AgentRunner CreateAgent(bool temporary = false)
+    ServerConversation CreateAgent(bool temporary = false, bool inheritWorkspace = false)
     {
-        var agent = new AgentRunner(new ToolRegistry(_toolContext), new ChatStore(AppPaths.HistoryFolder, AppPaths.LogsFolder))
+        var context = new ToolContext
         {
-            Api = _provider, Provider = _config.Provider, MaxTokens = _config.MaxTokens,
-            AutoChatTitles = _config.AutoChatTitles,
-            SuggestNextActions = _config.SuggestNextActions,
-            IsTemporary = temporary,
-            RussianLanguage = _config.RussianLanguage,
-            FastMode = _state.FastMode, UseSubagents = _config.UseSubagents, ReasoningEffort = _agent?.ReasoningEffort,
-            ModelSupportsVision = id => _models.GetValueOrDefault(id)?.Vision, ModelContextTokens = id => _models.GetValueOrDefault(id)?.ContextTokens,
-            EconomyModel = () => _state.EconomyModels?.GetValueOrDefault(_config.Provider) is { } candidate &&
-                _models.GetValueOrDefault(candidate)?.Chat == true &&
-                (_usage.RateOf(candidate) is not { } rate || CurrentModel() is not { } model || _usage.RateOf(model) is not { } current || rate <= current) ? candidate : null,
-            LocalModel = () => _config.LocalModel,
-            SubagentEffort = id => EffortLevelsOf(id).FirstOrDefault(level => level is "minimal" or "low"),
+            WorkingDirectory = inheritWorkspace ? _toolContext.WorkingDirectory : _config.WorkingDirectory,
+            AppFolder = _toolContext.AppFolder,
+            InstallationFolder = _toolContext.InstallationFolder,
+            LogsFolder = _toolContext.LogsFolder,
+            SandboxRoot = _toolContext.SandboxRoot,
+            ComputerUse = _toolContext.ComputerUse,
+            GenerateImage = _toolContext.GenerateImage,
+            FileAccess = _toolContext.FileAccess,
         };
-        agent.ConfirmAsync = request => Dispatcher.CheckAccess() ? ConfirmTaskAsync(agent, request)
-            : Dispatcher.InvokeAsync(() => ConfirmTaskAsync(agent, request)).Task.Unwrap();
+        var agent = new ServerConversation(_server!, context, ResolveServerModel)
+            { IsTemporary = temporary, ProjectFolder = inheritWorkspace ? _agent.ProjectFolder : null,
+                Provider = _selectedProvider, Model = _selectedModel };
+        agent.ConfirmAsync = (request, ct) => Dispatcher.CheckAccess() ? ConfirmTaskAsync(agent, request, ct)
+            : Dispatcher.InvokeAsync(() => ConfirmTaskAsync(agent, request, ct)).Task.Unwrap();
         agent.ClarifyAsync = (question, ct) => AskClarificationAsync(agent, question, ct);
-        agent.CanSpendAsync = () => CheckLimitsAsync(agent);
-        agent.AssistantText += (text, elapsed, sentAt) =>
+        agent.AssistantText += (text, elapsed, sentAt, localReply) =>
         {
             if (_runs.TryGetValue(agent, out var run))
             {
-                if (elapsed != null) run.Voice.Report = VoiceDetail(text, 700);
+                if (elapsed != null) run.Voice.Report = VoiceDetail(text);
                 if (run.Computer is { } computer && VoiceDetail(text) is { } detail)
                     SetComputerProgress(run, computer.Draft == null ? Tr("Сообщение агента", "Agent message") : computer.Status,
                         detail, streaming: true);
             }
-            var actions = elapsed != null && agent.History.Count > 0 ? AgentRunner.NextActionsOf(agent.History[^1]) : [];
-            Publish(agent, () => OnAssistantText(text, elapsed, sentAt, actions));
+            Publish(agent, () => OnAssistantText(text, elapsed, sentAt, localReply));
         };
         agent.AssistantDelta += (text, usesTools) => PublishDelta(agent, text, usesTools);
+        agent.TranscriptCorrected += text => Publish(agent, () =>
+        {
+            _chatView.UpdateTranscript?.Invoke(text);
+            SyncCompactChat();
+        });
         agent.ProgressReported += progress =>
         {
             if (_runs.TryGetValue(agent, out var run))
             {
-                if (progress.Commentary is { Length: > 0 } commentary) run.Voice.Finding = VoiceDetail(commentary, 400);
                 if (run.Computer is { } computer)
                 {
                     if (!string.IsNullOrWhiteSpace(progress.Reasoning)) computer.Reasoning = ComputerStreamPreview(progress.Reasoning);
@@ -91,19 +93,20 @@ public partial class MainWindow
                         SetComputerProgress(run, Tr("Рассуждаю…", "Reasoning…"), computer.Reasoning, streaming: true);
                 }
             }
-            Publish(agent, () => OnModelProgress(progress), progress: true);
+            Publish(agent, () => OnModelProgress(progress), progress: string.IsNullOrWhiteSpace(progress.Commentary));
         };
         agent.ToolCallStarted += call =>
         {
             if (_runs.TryGetValue(agent, out var run))
             {
-                if (call.Name is "exec_command" or "run_command" or "run_plugin")
-                    run.Voice.Running[call.Id] = ArgumentOf(call.ArgumentsJson, "session_id") is { } session &&
-                        run.Voice.Running.Remove(session, out var pending) ? pending : VoiceDetail(CommandText(call.ArgumentsJson) ??
-                        ArgumentOf(call.ArgumentsJson, "name") ?? call.Name, 260) ?? call.Name;
-                else if (call.Name == "update_plan")
-                    run.Voice.PendingPlans[call.Id] = AgentRunner.PlanItems(ParseObject(call.ArgumentsJson));
-                if (run.Computer != null && !ComputerTools.IsControl(call.Name)) ShowComputerTool(run, call);
+                if (call.Name == "update_plan")
+                    run.Voice.PendingPlans[call.Id] = ChatPresentation.PlanItems(ParseObject(call.ArgumentsJson));
+                if (ComputerTools.IsControl(call.Name))
+                {
+                    run.Computer ??= new();
+                    ShowComputerTool(run, call);
+                    UpdateComputerUseOverlay(run);
+                }
             }
             Publish(agent, () => OnToolCallStarted(call));
         };
@@ -111,12 +114,6 @@ public partial class MainWindow
         {
             if (_runs.TryGetValue(agent, out var run))
             {
-                if (run.Voice.Running.Remove(result.Id, out var command))
-                {
-                    if (result.Name == "exec_command" && ShellTools.Sessions.RunningId(result.Output) is { } session)
-                        run.Voice.Running[session] = command;
-                    else RecordTalkCommand(run.Voice, result, command);
-                }
                 if (run.Voice.PendingPlans.Remove(result.Id, out var plan) && !result.IsError)
                 {
                     UpdateTalkPlan(agent, run.Voice, plan);
@@ -131,61 +128,44 @@ public partial class MainWindow
             long finishedAt = Environment.TickCount64;
             Publish(agent, () => OnToolCallFinished(result, finishedAt));
         };
-        agent.CompactionStarted += () =>
-        {
-            SetComputerPhase(agent, Tr("Сжатие контекста…", "Compacting context…"));
-            Publish(agent, ShowCompacting);
-        };
-        agent.PreparingContext += status =>
-        {
-            SetComputerPhase(agent, status);
-            Publish(agent, () => ShowPreparingContext(status), progress: true);
-        };
+        agent.SubagentChanged += update => Publish(agent, () => OnSubagentChanged(update));
         agent.ThinkingStarted += () =>
         {
             SetComputerPhase(agent, Tr("Думаю…", "Thinking…"));
             Publish(agent, ShowThinking);
         };
-        agent.SubagentChanged += update => Publish(agent, () => OnSubagentChanged(update));
-        agent.ComputerUseStarted += call =>
-        {
-            if (!_runs.TryGetValue(agent, out var run)) return;
-            run.Computer ??= new();
-            ShowComputerTool(run, call);
-            UpdateComputerUseOverlay(run);
-        };
-        agent.UsageReported += (model, usage) =>
-        {
-            if (_config.Provider == AgentProvider.Tooken) _usage.AddLocal(model, usage.PromptTokens + usage.CompletionTokens);
-            if (_agent == agent) UpdateContextBanner();
-            else UpdateUsageFlyout();
-        };
-        agent.Warning += text => Publish(agent, () => AddNotice(text, true));
         agent.Stopped += text =>
         {
             if (_runs.TryGetValue(agent, out var run)) run.Voice.Failure = VoiceDetail(text, 350) ?? Tr("Работа прервана.", "The task was interrupted.");
             Publish(agent, () => ShowStop(text));
         };
-        agent.Notice += text => Publish(agent, () => AddNotice(text));
         agent.Retrying += (attempt, total) =>
         {
             SetComputerPhase(agent, Tr($"Переподключение {attempt}/{total}", $"Reconnecting {attempt}/{total}"));
             Publish(agent, () => ShowReconnect(attempt, total));
         };
         agent.ChatTitleChanged += () => SyncChat(agent, touched: false);
+        agent.NextActionsChanged += () =>
+        {
+            if (_agent != agent) return;
+            RenderNextActions();
+            UpdateSendButton();
+        };
+        agent.SubmissionAccepted += () => SyncChat(agent, touched: true);
         agent.ChatCreated += () =>
         {
             if (_agent == agent)
             {
                 _state.CurrentChat = Path.GetFileName(agent.ChatPath);
                 _state.Save();
+                UpdateExtraTasksButton();
             }
-            SyncChat(agent, touched: true);
+            SyncChat(agent, touched: false);
         };
         return agent;
     }
 
-    async Task<bool> ConfirmTaskAsync(AgentRunner agent, ConfirmRequest request)
+    async Task<bool> ConfirmTaskAsync(ServerConversation agent, ConfirmRequest request, CancellationToken ct)
     {
         if (!request.RequiresPrompt(_confirmationMode)) return true;
         var run = _runs[agent];
@@ -194,8 +174,8 @@ public partial class MainWindow
         RefreshComputerProgress(run);
         try
         {
-            if (run.Extra == null) await WaitForActiveChatAsync(agent, run.Cancellation.Token);
-            return await ConfirmAsync(request, run.Cancellation.Token);
+            if (run.Extra == null) await WaitForActiveChatAsync(agent, ct);
+            return await ConfirmAsync(request, ct);
         }
         finally
         {
@@ -204,8 +184,8 @@ public partial class MainWindow
         }
     }
 
-    AgentRunner? RunningChat(string path) =>
-        _runs.Keys.FirstOrDefault(agent => agent.ChatPath is { } file && PathHelper.SamePath(path, file));
+    ServerConversation? RunningChat(string path) =>
+        _runs.Keys.FirstOrDefault(agent => agent.ChatPath is { } file && path == file);
 
     void UpdateComputerUseOverlay(ChatRun? preferred = null)
     {
@@ -243,7 +223,7 @@ public partial class MainWindow
             activity: new(glyph, label, subject.Text, subject.File != null));
     }
 
-    void SetComputerPhase(AgentRunner agent, string status)
+    void SetComputerPhase(ServerConversation agent, string status)
     {
         if (!_runs.TryGetValue(agent, out var run) || run.Computer is not { } computer) return;
         computer.ToolId = null;
@@ -273,7 +253,7 @@ public partial class MainWindow
         else overlay.SetProgress(computer.Status, computer.Activity, computer.Detail, immediately, computer.Stream);
     }
 
-    void SelectChat(AgentRunner agent)
+    void SelectChat(ServerConversation agent)
     {
         if (_agent != agent)
         {
@@ -283,7 +263,12 @@ public partial class MainWindow
         }
         bool leavingTemporary = _agent.IsTemporary && _agent != agent;
         var abandoned = leavingTemporary ? CurrentRun : null;
-        if (leavingTemporary) _talkTasks.Remove(_agent);
+        if (leavingTemporary)
+        {
+            _talkTasks.Remove(_agent);
+            if (abandoned != null) abandoned.DiscardTemporary = true;
+            else _ = _agent.DiscardTemporaryAsync();
+        }
         if (!_agent.IsTemporary)
         {
             var previous = _agent.ChatPath ?? "";
@@ -292,7 +277,15 @@ public partial class MainWindow
                 _chatDrafts[previous] = (text.ReplaceLineEndings("\n"), _pendingAttachments.ToArray());
             else _chatDrafts.Remove(previous);
         }
-        _agent = agent;
+        if (_agent != agent)
+        {
+            _agent = agent;
+            _toolContext = agent.Context;
+        }
+        ApplyWorkDir();
+        _selectedProvider = agent.Provider;
+        _selectedModel = agent.Model;
+        UpdateModelButton();
         abandoned?.Cancellation.Cancel();
         if (leavingTemporary && VoiceShown) CancelVoice();
         var draft = agent.IsTemporary ? default : _chatDrafts.GetValueOrDefault(agent.ChatPath ?? "");
@@ -305,7 +298,7 @@ public partial class MainWindow
         if (_talkTasks.ContainsKey(agent)) _ = Dispatcher.InvokeAsync(StartQueuedTalkTask);
     }
 
-    void PublishDelta(AgentRunner agent, string? text, bool usesTools)
+    void PublishDelta(ServerConversation agent, string? text, bool usesTools)
     {
         if (!_runs.TryGetValue(agent, out var run)) return;
         if (run.Computer is { } computer)
@@ -343,7 +336,7 @@ public partial class MainWindow
         run.DeltaUsesTools = false;
     }
 
-    void Publish(AgentRunner agent, Action action, bool progress = false)
+    void Publish(ServerConversation agent, Action action, bool progress = false)
     {
         if (!_runs.TryGetValue(agent, out var run) || run.Extra != null) return;
         FlushDelta(run);
@@ -377,7 +370,7 @@ public partial class MainWindow
         run.Activated = null;
     }
 
-    async Task WaitForActiveChatAsync(AgentRunner agent, CancellationToken ct)
+    async Task WaitForActiveChatAsync(ServerConversation agent, CancellationToken ct)
     {
         while (true)
         {
@@ -395,8 +388,9 @@ public partial class MainWindow
         }
     }
 
-    void ReportRunError(AgentRunner agent, string message, ErrorFix fix)
+    void ReportRunError(ServerConversation agent, string message, ErrorFix fix)
     {
+        if (agent.Session != _server) return;
         if (_runs.TryGetValue(agent, out var run)) run.Voice.Failure = VoiceDetail(message, 350) ?? Tr("Ошибка выполнения.", "The task encountered an error.");
         if (agent.ChatPath is { } path) _chatErrors[path] = (message, fix);
         if (_agent == agent) AddError(message, fix);

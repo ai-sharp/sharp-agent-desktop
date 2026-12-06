@@ -1,9 +1,10 @@
 using System.Globalization;
-using System.Net;
-using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -27,9 +28,9 @@ static class NativeChecks
                     var app = new SharpAgent.App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                     app.InitializeComponent();
                     WindowsControls(root);
+                    CapturePrivacy();
                     ScreenBaseline(root);
                     await OcrAsync(root);
-                    if (Environment.GetEnvironmentVariable("SHARP_AGENT_TEST_BROWSER") == "1") await BrowserAsync(root);
                     done.SetResult();
                 }
                 catch (Exception ex) { done.SetException(ex); }
@@ -53,7 +54,7 @@ static class NativeChecks
         if (!text.Selection.Text.Contains("new one") || !text.Selection.Text.Contains("new two") ||
             text.Selection.Text.Contains("old one") || text.Selection.Text.Contains("40"))
             throw new InvalidOperationException("Diff selection must span code lines and exclude the gutter.");
-        var compact = new CompactChatWindow((_, _) => new StackPanel());
+        var compact = new CompactChatWindow((_, _) => new StackPanel(), draft => new TextBlock { Text = draft });
         var attach = (Button)compact.FindName("CompactAttachButton");
         bool picked = false;
         compact.ChooseFiles += () => picked = true;
@@ -83,6 +84,76 @@ static class NativeChecks
         if (!screen.TreeChanges((IntPtr)1, 1, null, ["Save"]).Contains("Cancel") ||
             screen.TreeChanges((IntPtr)2, 1, null, []).Length > 0) throw new InvalidOperationException("Disappeared UIA control in the same window.");
     }
+
+    static void CapturePrivacy()
+    {
+        var existing = Window();
+        var compact = Window(transparent: true);
+        var tasks = Window();
+        var target = new Grid();
+        compact.Content = target;
+        var popup = new Popup { PlacementTarget = target, Child = new Border { Width = 24, Height = 24 } };
+        var parameters = new HwndSourceParameters("Sharp Agent native capture test", 24, 24)
+        {
+            WindowStyle = unchecked((int)0x80000000), UsesPerPixelOpacity = true,
+        };
+        parameters.SetPosition(-20000, -20000);
+        try
+        {
+            existing.Show();
+            Check(Handle(existing), 0);
+            var hiddenOwner = GetWindow(Handle(existing), 4);
+            Check(hiddenOwner, 0);
+            using var capture = new WindowEffects.CaptureScope();
+            Check(Handle(existing), 0x11);
+            Check(hiddenOwner, 0);
+            compact.Show();
+            tasks.Owner = compact;
+            tasks.Show();
+            Check(Handle(compact), 0x11);
+            Check(Handle(tasks), 0x11);
+            popup.IsOpen = true;
+            var popupHandle = ((HwndSource)PresentationSource.FromVisual(popup.Child)).Handle;
+            Check(popupHandle, 0x11);
+            using var native = new HwndSource(parameters) { RootVisual = new Grid() };
+            ShowWindow(native.Handle, 4);
+            Check(native.Handle, 0x11);
+            using var overlay = new HwndSource(parameters) { RootVisual = new Grid() };
+            WindowEffects.ExcludeFromCapture(overlay.Handle);
+            ShowWindow(overlay.Handle, 4);
+            Check(overlay.Handle, 0x11);
+            capture.Dispose();
+            Check(Handle(existing), 0);
+            Check(Handle(tasks), 0);
+            Check(popupHandle, 0);
+            Check(native.Handle, 0);
+            Check(overlay.Handle, 0x11);
+        }
+        finally
+        {
+            popup.IsOpen = false;
+            tasks.Close();
+            compact.Close();
+            existing.Close();
+        }
+        Console.WriteLine("Capture exclusion for existing windows, compact windows, owned windows, popups and native surfaces passed.");
+
+        static Window Window(bool transparent = false) => new()
+        {
+            WindowStyle = WindowStyle.None, AllowsTransparency = transparent, ShowActivated = false,
+            ShowInTaskbar = false, Left = -20000, Top = -20000, Width = 120, Height = 120,
+        };
+        static nint Handle(Window window) => new WindowInteropHelper(window).Handle;
+        static void Check(nint window, uint expected)
+        {
+            if (!GetWindowDisplayAffinity(window, out uint actual) || actual != expected)
+                throw new InvalidOperationException($"Window capture affinity {actual}, expected {expected}.");
+        }
+    }
+
+    [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(nint window, out uint affinity);
+    [DllImport("user32.dll")] static extern nint GetWindow(nint window, uint command);
+    [DllImport("user32.dll")] static extern bool ShowWindow(nint window, int command);
 
     static async Task OcrAsync(string root)
     {
@@ -141,44 +212,4 @@ static class NativeChecks
         Console.WriteLine("Windows OCR passed.");
     }
 
-    static async Task BrowserAsync(string root)
-    {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(22));
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var uri = new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/");
-        var serve = Task.Run(async () =>
-        {
-            while (!deadline.IsCancellationRequested)
-            {
-                using var connection = await listener.AcceptTcpClientAsync(deadline.Token);
-                using var stream = connection.GetStream();
-                using var reader = new StreamReader(stream, leaveOpen: true);
-                while (await reader.ReadLineAsync(deadline.Token) is { Length: > 0 }) { }
-                const string response = "<title>WebView fixture</title><main><h1 id=\"pass\">Browser DOM ready</h1></main>";
-                await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {response.Length}\r\nConnection: close\r\n\r\n{response}"), deadline.Token);
-            }
-        }, deadline.Token);
-        using var browser = new BrowserView(uri, NetworkMode.Direct, null, root, Path.Combine(root, "browser-fixture"));
-        var window = new Window { Width = 340, Height = 240, ShowInTaskbar = false, ShowActivated = false, Content = browser, Title = "Sharp Agent browser test" };
-        var failure = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        browser.Failed += error => failure.TrySetResult(error);
-        window.Show();
-        try
-        {
-            while (true)
-            {
-                if (failure.Task.IsCompleted) throw new InvalidOperationException(await failure.Task);
-                if (await browser.ReadDocumentAsync("#pass", "Browser DOM ready", deadline.Token) is { Matches: true, Title: "WebView fixture" }) break;
-                await Task.Delay(200, deadline.Token);
-            }
-            Console.WriteLine("WebView2 DOM passed.");
-        }
-        finally
-        {
-            window.Close();
-            deadline.Cancel();
-            try { await serve; } catch (OperationCanceledException) { }
-        }
-    }
 }

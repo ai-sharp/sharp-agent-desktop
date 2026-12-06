@@ -177,25 +177,16 @@ public partial class MainWindow
             ShowVpnSelection();
         });
 
-    string NetworkProbeUrl() => (_settingsProvider switch
-    {
-        AgentProvider.Tooken => SettingsTookenBaseUrl(),
-        AgentProvider.ChatGpt => ChatGptClient.BaseUrl,
-        _ => AppConfig.DefaultBaseUrlOf(_settingsProvider),
-    }).TrimEnd('/') + "/models";
-
     void ConnectionFieldChanged(object sender, RoutedEventArgs e)
     {
         NetworkTestStatus.Text = "";
-        if (sender == KeyPasswordBox || sender == KeyTextBox || sender == BaseUrlBox)
-            SetTestResult("", null);
     }
 
     async void NetworkTest_Click(object sender, RoutedEventArgs e)
     {
         int generation = _networkGeneration;
         var settings = ReadNetworkSettings();
-        var endpoint = NetworkProbeUrl();
+        var endpoint = _server!.Address.AbsoluteUri;
         if (settings.Mode == NetworkMode.Vpn)
         {
             FindNetworkEngine();
@@ -215,7 +206,7 @@ public partial class MainWindow
             if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0)
                 throw new InvalidOperationException(Tr("Проверьте адрес API в настройках провайдера.", "Check the API address in provider settings."));
             var status = await AppNetwork.CheckAsync(settings, endpoint, timeout.Token);
-            if (NetworkProbeUrl() != endpoint) return;
+            if (_server?.Address.AbsoluteUri != endpoint) return;
             if (generation != _networkGeneration || !SettingsOpen || ReadNetworkSettings() != settings) return;
             if (status == HttpStatusCode.Forbidden)
                 SetStatus(NetworkTestStatus, Tr("Сервер отклонил запрос (HTTP 403). Проверьте доступ к API по этому маршруту.", "The server rejected the request (HTTP 403). Check API access over this route."), "Warning");
@@ -223,7 +214,7 @@ public partial class MainWindow
         }
         catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or OperationCanceledException)
         {
-            if (generation != _networkGeneration || !SettingsOpen || ReadNetworkSettings() != settings || NetworkProbeUrl() != endpoint) return;
+            if (generation != _networkGeneration || !SettingsOpen || ReadNetworkSettings() != settings || _server?.Address.AbsoluteUri != endpoint) return;
             SetStatus(NetworkTestStatus, ex switch
             {
                 InvalidOperationException or NetworkRouteException => ex.Message,

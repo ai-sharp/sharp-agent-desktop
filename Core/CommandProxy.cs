@@ -3,19 +3,15 @@ using System.Net.Sockets;
 
 namespace SharpAgent.Core;
 
-// Local clients do not authenticate, so the relay serves only this session's WebView2 processes or, for commands, processes started by Sharp Agent.
-internal sealed class BrowserProxy : IDisposable
+// Only processes started by Sharp Agent can use the relay.
+internal sealed class CommandProxy : IDisposable
 {
     readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     readonly CancellationTokenSource _stop = new();
-    readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte> _browsers = new();
-    readonly bool _commands;
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
-    public void Allow(uint pid) => _browsers.TryAdd((int)pid, 0);
 
-    public BrowserProxy(bool commands = false)
+    public CommandProxy()
     {
-        _commands = commands;
         _listener.Start();
         _ = AcceptAsync(_stop.Token);
     }
@@ -139,7 +135,7 @@ internal sealed class BrowserProxy : IDisposable
 
     static async Task<Stream> TunnelAsync(string host, int port, CancellationToken ct)
     {
-        var proxy = await AppNetwork.BrowserProxyAsync(ct);
+        var proxy = await AppNetwork.CommandProxyAsync(ct);
         var uri = proxy.Address!;
         var cred = proxy.Credentials as NetworkCredential;
         var upstream = new TcpClient();
@@ -202,19 +198,18 @@ internal sealed class BrowserProxy : IDisposable
 
     bool OwnsPeer(IPEndPoint peer)
     {
-        int pid = Owner(peer.Port, Port), child = 0;
+        int pid = Owner(peer.Port, Port);
         var started = DateTime.MaxValue;
         for (int depth = 0; pid > 0 && depth < 16; depth++)
         {
             using var process = Process.GetProcessById(pid);
             // A parent started after its child is a reused process ID, not the real parent.
             if (process.StartTime > started) return false;
-            if (pid == Environment.ProcessId) return depth > 0 && (_commands || _browsers.ContainsKey(child));
-            if (!_commands && !process.ProcessName.Equals("msedgewebview2", StringComparison.OrdinalIgnoreCase)) return false;
+            if (pid == Environment.ProcessId) return depth > 0;
             started = process.StartTime;
             var info = new IntPtr[6];
             if (NtQueryInformationProcess(process.Handle, 0, info, 6 * IntPtr.Size, out _) != 0) return false;
-            (child, pid) = (pid, info[5].ToInt32());
+            pid = info[5].ToInt32();
         }
         return false;
     }

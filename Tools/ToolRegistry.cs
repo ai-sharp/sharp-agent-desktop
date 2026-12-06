@@ -6,6 +6,7 @@ public sealed record ToolOutcome(string Output, bool IsError, bool IsWarning = f
     internal FileChange? Change { get; init; }
     internal FileChange[]? Changes { get; init; }
     internal string? CompletedCommand { get; init; }
+    internal JsonArray? CommandResults { get; init; }
     internal string? SavedOutput { get; init; }
     internal IReadOnlyList<ToolImage> Images { get; init; } = [];
 }
@@ -13,7 +14,7 @@ public sealed record ToolOutcome(string Output, bool IsError, bool IsWarning = f
 public sealed partial class ToolRegistry
 {
     const int MaxToolOutputChars = 100_000;
-    static readonly HashSet<string> UnsafeInSandbox = ["exec_command", "run_plugin", ComputerTools.Name, ComputerTools.AppName, ScriptRegistry.Name, BrowserTools.Name, WebResearch.Name,
+    static readonly HashSet<string> UnsafeInSandbox = ["exec_command", "run_plugin", ComputerTools.Name, ComputerTools.AppName, ScriptRegistry.Name, WebResearch.Name,
         ComputerInventory.FindFolders, ComputerInventory.ListApps, HardwarePorts.Name];
     static readonly HashSet<string> ReadOnly =
         ["list_directory", "get_file_info", "search_files", "get_system_info", "read_log", "use_plugin", LocalContractEngine.Name, LocalResearchEngine.Name, ToolOutputStore.Name, "local_batch", WebResearch.Name,
@@ -51,7 +52,7 @@ public sealed partial class ToolRegistry
     {
         Context = context;
         _tools = FileTools.All().Concat(ComputerInventory.All()).Concat(ShellTools.All(_sessions)).Concat(CommandLog.All()).Concat(ImageTools.All())
-            .Concat(PluginTools.All()).Concat(ComputerTools.All()).Concat(AgentKnowledge.All()).Append(ScriptRegistry.Tool()).Append(BrowserTools.Tool()).Append(LocalTestTools.Tool())
+            .Concat(ComputerTools.All()).Concat(AgentKnowledge.All()).Append(ScriptRegistry.Tool()).Append(LocalTestTools.Tool())
             .Append(LocalResearchEngine.Tool()).Append(LocalContractEngine.Tool()).Append(ToolOutputStore.Tool()).Append(BatchTool()).Append(PatchTool.Tool())
             .Append(WebResearch.Tool()).Append(WordEdits.Tool()).Append(HardwarePorts.Tool())
             .Where(t => !readOnly || IsReadOnly(t.Name)).ToList();
@@ -71,7 +72,7 @@ public sealed partial class ToolRegistry
     public static bool CommandFailed(string output) => CommandLog.ResultOf(output) is { } result && result != "код 0";
 
     public async Task<ToolOutcome> ExecuteAsync(string name, string argumentsJson, Func<ConfirmRequest, Task<bool>>? confirm,
-        CancellationToken ct, Action? executionStarted = null, bool allowBrowser = false, Action? executionWaiting = null)
+        CancellationToken ct, Action? executionStarted = null, Action? executionWaiting = null)
     {
         if (!_byName.TryGetValue(name, out var tool) || ComputerTools.IsControl(name) && !Context.ComputerUse)
             return Error($"Ошибка: неизвестный инструмент '{name}'.");
@@ -82,9 +83,7 @@ public sealed partial class ToolRegistry
         JsonObject args;
         try { args = string.IsNullOrWhiteSpace(argumentsJson) ? [] : JsonNode.Parse(argumentsJson) as JsonObject ?? []; }
         catch (JsonException ex) { return Error($"Ошибка: аргументы не являются корректным JSON ({ex.Message})."); }
-        var toolArgs = new ToolArgs(args) { BrowserAllowed = allowBrowser, RetryBusyDocument = confirm != null ? (_documentRetryDialog, AskToRetryAsync) : null };
-        if (!allowBrowser && (name == BrowserTools.Name || name == "open_path" && FileTools.IsWebUrl(toolArgs.Optional("path") ?? "")))
-            return Error("Ошибка: доступ к браузеру для этого запроса не подключён. Используй web_search для чтения сайтов или enable_tools с группой browser, если пользователь просит выполнить действие на странице.");
+        var toolArgs = new ToolArgs(args) { RetryBusyDocument = confirm != null ? (_documentRetryDialog, AskToRetryAsync) : null };
         bool opaque = name is "exec_command" or "run_plugin" or "open_path" or ComputerTools.Name or ComputerTools.AppName or ScriptRegistry.Name ||
             name == LocalTestTools.Name && toolArgs.Optional("action") == "run";
         try
@@ -124,7 +123,7 @@ public sealed partial class ToolRegistry
                     output = output[..MaxToolOutputChars] + $"\n... (результат обрезан до {MaxToolOutputChars} символов)";
                 return new ToolOutcome(output, error, warning, diff) { Change = change, SavedOutput = saved,
                     Changes = toolArgs.PatchChanges?.Select(item => FileChanges.RecordPatch(Context, item)).ToArray(),
-                    CompletedCommand = toolArgs.CompletedCommand, Images = toolArgs.Images };
+                    CompletedCommand = toolArgs.CompletedCommand, CommandResults = toolArgs.CommandResults, Images = toolArgs.Images };
             }, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -159,7 +158,6 @@ public sealed partial class ToolRegistry
 
     internal string[] ExternalPaths(string name, JsonObject args) => Paths(args)
         .Concat(name == PatchTool.Name && Str(args["patch"]) is { } patch ? PatchTool.Paths(patch) : [])
-        .Concat(name == "run_plugin" ? PluginTools.PathArguments(new(args)) : [])
         .Where(value => !string.IsNullOrWhiteSpace(value) && !FileTools.IsWebUrl(value)).Select(value =>
         {
             try

@@ -10,10 +10,10 @@ partial class ToolRegistry
     AgentTool BatchTool() => new()
     {
         Name = "local_batch",
-        Description = "Параллельно выполнить до 8 независимых операций чтения, поиска, анализа Git и диагностики синтаксиса. Для зависимых действий используй отдельные этапы.",
+        Description = "Параллельно выполнить до 8 независимых операций чтения, поиска, анализа Git. Для зависимых действий используй отдельные этапы.",
         Parameters = JsonNode.Parse("""
             {"type":"object","properties":{"operations":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object",
-            "properties":{"name":{"type":"string","enum":["read","ranges","search_files","grep","git_status","git_diff","diagnostics"]},
+            "properties":{"name":{"type":"string","enum":["read","ranges","search_files","grep","git_status","git_diff"]},
             "arguments":{"type":"object"}},"required":["name"]}}},"required":["operations"]}
             """)!.AsObject(),
         Handler = RunBatchAsync,
@@ -26,8 +26,8 @@ partial class ToolRegistry
             throw new ToolException("Нужно от одной до восьми операций.");
         var work = operations.OfType<JsonObject>().Select(operation =>
             (Name: Str(operation["name"]) ?? "", Args: operation["arguments"] as JsonObject ?? [])).ToArray();
-        if (work.Any(operation => operation.Name is not ("read" or "ranges" or "search_files" or "grep" or "git_status" or "git_diff" or "diagnostics")))
-            throw new ToolException("В пакет можно включать только указанные операции чтения и диагностики.");
+        if (work.Any(operation => operation.Name is not ("read" or "ranges" or "search_files" or "grep" or "git_status" or "git_diff")))
+            throw new ToolException("В пакет можно включать только указанные операции чтения.");
         var results = await Task.WhenAll(work.Select(operation => Task.Run(async () =>
         {
             ToolOutcome result;
@@ -38,7 +38,6 @@ partial class ToolRegistry
                 {
                     "git_status" => await LocalProjectContext.RunGitRequestAsync(context, "git status", ct),
                     "git_diff" => await LocalProjectContext.RunGitRequestAsync(context, "git diff", ct),
-                    "diagnostics" => await LocalProjectContext.DiagnosticsAsync(context, ct),
                     "read" => new(await local.WithDocumentRetryAsync(() => Task.FromResult(FileTools.ReadFile(local, context, ct)), ct), false),
                     "ranges" => await FileTools.ReadManyAsync(local, context, ct),
                     "grep" => new(FileTools.SearchText(local, context, ct), false),

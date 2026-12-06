@@ -6,7 +6,7 @@ public partial class MainWindow
     const double HistoryEdge = 110;
     readonly LinkedList<(int Start, int End, StackPanel View)> _historyPages = new();
     int _tailStart, _historyVersion;
-    ChatHistory.View _renderedHistory = new ChatHistory().Snapshot();
+    ServerHistoryView _renderedHistory = new([]);
     bool _changingHistory, _historyPagePending;
     bool _wheelQueued;
     double _wheelDelta;
@@ -33,7 +33,7 @@ public partial class MainWindow
         {
             if (version != _historyVersion || !_autoScroll) return;
             ChatScroll.ScrollToEnd();
-            UpdateScrollDownButton();
+            UpdateScrollOverlays();
         }, DispatcherPriority.Loaded);
     }
 
@@ -111,7 +111,7 @@ public partial class MainWindow
                 if (version != _historyVersion) return;
                 ChatScroll.ScrollToVerticalOffset(Math.Max(0, offset + (older ? page.ActualHeight : 0)));
                 _changingHistory = false;
-                UpdateScrollDownButton();
+                UpdateScrollOverlays();
             }, DispatcherPriority.Loaded);
         }
         catch
@@ -184,7 +184,7 @@ public partial class MainWindow
             if (ratio < 1) return;
             StopChatMotion();
             _autoScroll = true;
-            UpdateScrollDownButton();
+            UpdateScrollOverlays();
         };
         timer.Start();
     }
@@ -195,7 +195,11 @@ public partial class MainWindow
         _chatMotion = null;
     }
 
-    void UpdateScrollDownButton() => ScrollDownButton.Visibility = VisibleIf(!IsShown(ChatPanel) || ChatScroll.ScrollableHeight - ChatScroll.VerticalOffset > 80);
+    void UpdateScrollOverlays()
+    {
+        ScrollDownButton.Visibility = VisibleIf(!IsShown(ChatPanel) || ChatScroll.ScrollableHeight - ChatScroll.VerticalOffset > 80);
+        UpdateTalkDock();
+    }
 
     void ChatScroll_PreviewMouseLeftButtonDown(object s, MouseButtonEventArgs e)
     {

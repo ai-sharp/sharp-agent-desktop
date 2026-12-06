@@ -4,57 +4,33 @@ namespace SharpAgent;
 
 public partial class MainWindow
 {
-    static readonly Dictionary<string, (string Russian, string English, string RussianHint, string EnglishHint)> EffortNames = new()
-    {
-        ["minimal"] = ("Минимальное", "Minimal", "почти без рассуждений", "Very little reasoning"),
-        ["low"] = ("Низкое", "Low", "быстрее и дешевле", "Faster and cheaper"),
-        ["medium"] = ("Среднее", "Medium", "баланс скорости и тщательности", "Balances speed and thoroughness"),
-        ["high"] = ("Высокое", "High", "тщательнее, но дольше и дороже", "More thorough, slower and more costly"),
-        ["xhigh"] = ("Очень высокое", "Very high", "для сложных задач, ещё дольше", "Takes longer for complex tasks"),
-        ["max"] = ("Максимальное", "Maximum", "почти предельная тщательность", "Near maximum thoroughness"),
-        ["ultra"] = ("Ультра", "Ultra", "предельная тщательность, дольше всего", "Most thorough and slowest"),
-    };
-
-    readonly ToolContext _toolContext = new()
+    ToolContext _toolContext = new()
     {
         AppFolder = AppPaths.AppFolder,
         InstallationFolder = !PathHelper.IsInside(AppPaths.AppFolder, AppContext.BaseDirectory) ? Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory) : null,
         LogsFolder = AppPaths.LogsFolder,
+        ComputerUse = true,
     };
     readonly UiState _state = UiState.Load();
     readonly PathRefs _paths;
     readonly ChatLinks _links;
     readonly MarkdownRenderer _markdown;
-    readonly UsageTracker _usage;
-    readonly ChatGptAuth _chatGpt = new(AppPaths.ChatGptAuthPath);
-    readonly Dictionary<AgentProvider, List<string>> _modelLists = [];
     readonly DispatcherTimer _subagentTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly DispatcherTimer _cacheTimer = new() { Interval = TimeSpan.FromHours(6) };
-    Dictionary<string, ModelInfo> _models = new(StringComparer.OrdinalIgnoreCase);
-    List<string>? _imageModels;
     AppConfig _config = null!;
-    AgentRunner _agent = null!;
-    ChatApiClient? _tooken;
-    IChatProvider? _provider;
+    ServerConversation _agent = null!;
     ConfirmationMode _confirmationMode;
-    bool _startupChatReady;
 
     public MainWindow()
     {
         ApplyTheme();
         InitializeComponent();
-        RuntimeStatus.Text = $".NET {Environment.Version.ToString(3)}";
         PlatformStatus.Text = $"Windows-{RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}";
         ChatTextSize.Extra = _state.LargeChatText ? 1 : 0;
         InputBox.FontSize = 14 + ChatTextSize.Extra;
         _paths = new(() => _toolContext.WorkingDirectory);
         _links = new(this, _paths, OpenInApp);
-        _toolContext.OpenUrl = OpenBrowserUrl;
-        _toolContext.BrowserWindow = () => Dispatcher.Invoke(BrowserWindowHandle);
-        _toolContext.ReadBrowser = ReadBrowserAsync;
-        _markdown = new(_links.Markdown);
-        _usage = new(_state);
-        _toolContext.ProjectWatcher.ProgressChanged += OnIndexProgressChanged;
+        _markdown = new(_links.Markdown with { WorkspaceLink = ServerFileLink });
         ChatScroll.PreviewMouseWheel += ChatScroll_PreviewMouseWheel;
         Action<string, bool> notice = (text, error) => ShowToast(text, error ? ToastKind.Error : ToastKind.Info);
         FileActions.Notify += notice;
@@ -67,15 +43,12 @@ public partial class MainWindow
             ReleasePlaybackVoice();
             _voiceDucking.Dispose();
             _voiceInstall?.Cancel();
-            _toolContext.ProjectWatcher.ProgressChanged -= OnIndexProgressChanged;
-            _toolContext.ProjectWatcher.Dispose();
             _cacheTimer.Stop();
             _recorder?.Cancel();
             CloseOfficePreview();
             _computerOverlay?.Dispose();
             _computerOverlay = null;
             _computerRun = null;
-            ResetBrowserNetwork(closing: true);
             FileActions.Notify -= notice;
             var compact = _compactChat;
             _compactChat = null;
@@ -106,12 +79,12 @@ public partial class MainWindow
     {
         if (_agent != null) return;
         _config = AppConfig.Load();
+        _server = new(SharpServer.ParseAddress(SharpServer.DefaultAddress));
         _agent = CreateAgent();
+        _toolContext = _agent.Context;
         ApplyConfig();
         UpdateConfirmationMode();
         ApplySidebar();
-        var startupChat = OpenStartupChatAsync();
-        _ = LoadChatsAsync();
         _ = Task.Run(AppCache.Maintain);
         _cacheTimer.Start();
         if (_config.LoadError != null)
@@ -120,12 +93,7 @@ public partial class MainWindow
             FolderBanner("readonly", Tr($"Папка {FolderKind} недоступна для записи", $"The {FolderKind} folder is read-only"), Tr("Настройки и переписка не сохранятся. ", "Settings and conversations cannot be saved. ") +
                 (AppPaths.IsInstalled ? Tr("Проверьте права доступа к этой папке.", "Check the permissions for this folder.") : Tr("Перенесите папку Sharp Agent, например, на Рабочий стол.", "Move the Sharp Agent folder to a location you can write to, such as the Desktop.")));
         UpdateSendButton();
-        if (_provider != null) InputBox.Focus();
-        await startupChat;
-        _startupChatReady = true;
-        UpdateProjectWatcher();
-        UpdateSendButton();
-        if (_provider == null) ShowSettings();
+        await ConnectOnStartupAsync();
         _ = CheckAppUpdateAsync();
         void FolderBanner(string key, string title, string text) =>
             ShowBanner(key, Glyphs.Warning, title, text, Tr("Открыть папку", "Open folder"), () => FileActions.OpenFolder(AppPaths.AppFolder), true);
@@ -152,27 +120,13 @@ public partial class MainWindow
     void ApplyConfig()
     {
         UiLanguage.Current.Value.Apply(_config.RussianLanguage);
-        bool routeChanged = _browserNetwork != _config.Network;
-        if (routeChanged) ResetBrowserNetwork();
         AppNetwork.Apply(_config.Network);
-        _browserNetwork = _config.Network;
-        if (routeChanged && _browserTab != null && IsShown(BrowserPane)) SelectBrowserTab(_browserTab);
-        _agent.MaxTokens = _config.MaxTokens;
-        _agent.AutoChatTitles = _config.AutoChatTitles;
-        _agent.SuggestNextActions = _config.SuggestNextActions;
-        _agent.RussianLanguage = _config.RussianLanguage;
         _toolContext.SandboxRoot = _config.Sandbox ? AppPaths.AppFolder : null;
-        _toolContext.ComputerUse = _config.ComputerUse;
         ApplyWorkDir();
         ApplyProvider();
-        ApplyFastMode();
-        ModeText.Text = _config.Sandbox ? Tr("Песочница", "Sandbox") : Tr("Весь ПК", "Full computer access");
-        ModeIcon.Text = _config.Sandbox ? Glyphs.Lock : Glyphs.Laptop;
-        ModePill.ToolTip = _config.Sandbox
-            ? Tr($"Агент работает только внутри папки {FolderKind}:\n{AppPaths.AppFolder}\nКоманды PowerShell и cmd отключены.",
-                $"The agent can only work in the {FolderKind} folder:\n{AppPaths.AppFolder}\nPowerShell and cmd commands are disabled.")
-            : Tr("Агент работает с любыми файлами пользователя, без прав администратора.", "The agent can access your files using your current account permissions.");
-        AutomationProperties.SetName(ModePill, Tr($"Режим: {ModeText.Text}. Открыть настройки", $"Mode: {ModeText.Text}. Open settings"));
+        ModeText.Text = Tr("Сервер", "Server");
+        ModeIcon.Text = Glyphs.Laptop;
+        SetHint(ModePill, Tr("Выполнение на сервере. Открыть настройки.", "Server execution. Open settings."));
         UpdateSendButton();
     }
 
@@ -196,91 +150,48 @@ public partial class MainWindow
 
     void ApplyWorkDir()
     {
-        var folder = _toolContext.WorkingDirectory = _config.WorkingDirectory;
-        UpdateProjectWatcher();
+        var local = _localProjectEnabled ? _agent?.ProjectFolder : null;
+        _toolContext.WorkingDirectory = local ?? _config.WorkingDirectory;
         UpdateSendButton();
-        var dir = Path.TrimEndingDirectorySeparator(folder);
-        FolderText.Text = Path.GetFileName(dir) is { Length: > 0 } name ? name : dir;
-        FolderButton.ToolTip = folder + Tr("\nОткрыть в Проводнике (Ctrl+Shift+O)", "\nOpen in File Explorer (Ctrl+Shift+O)");
-        AutomationProperties.SetName(FolderButton, Tr($"Рабочая папка {FolderText.Text}. Выбрать другую", $"Working folder: {FolderText.Text}. Choose another folder"));
-        GitBranchButton.Visibility = Visibility.Collapsed;
-        _ = RefreshGitBranchAsync();
+        FolderText.Text = local != null ? Path.GetFileName(Path.TrimEndingDirectorySeparator(local))
+            : _workspaceTitle.Length > 0 ? _workspaceTitle : Tr("Сервер", "Server");
+        SetHint(FolderButton, local ?? Tr($"Рабочее пространство сервера: {FolderText.Text}", $"Server workspace: {FolderText.Text}"));
     }
-
-    void FolderButton_Click(object s, RoutedEventArgs e)
+    async void FolderButton_Click(object s, RoutedEventArgs e)
     {
-        if (WaitForChatFile(ChatFileBusy)) return;
-        if (!CanChangeWorkDir()) return;
-        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = Tr("Рабочая папка агента", "Agent working folder") };
-        if (Directory.Exists(_toolContext.WorkingDirectory)) dialog.InitialDirectory = _toolContext.WorkingDirectory;
+        if (_agent.HasActiveRun || ChatFileBusy) return;
+        if (!_localProjectEnabled)
+        {
+            ShowToast(Tr("Для этого аккаунта сервер не включил выбор папки на ПК.", "The server has not enabled local folder selection for this account."));
+            return;
+        }
+        var dialog = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = Tr("Выберите папку проекта для работы агента", "Choose a project folder for the agent"),
+            InitialDirectory = Directory.Exists(_toolContext.WorkingDirectory) ? _toolContext.WorkingDirectory : null
+        };
         if (dialog.ShowDialog(this) != true) return;
-        TrySetWorkDir(dialog.FolderName);
-    }
-
-    bool CanChangeWorkDir()
-    {
-        if (!AnyRunning) return true;
-        ShowToast(Tr("Папку можно сменить, когда агент закончит работу", "You can change the working folder after the agent finishes."), ToastKind.Warning);
-        return false;
-    }
-
-    bool TrySetWorkDir(string folder)
-    {
-        bool inside = PathHelper.IsInside(folder, AppPaths.AppFolder);
-        if (_config.Sandbox && !inside)
-        {
-            ShowToast(Tr($"В песочнице агенту доступна только папка {FolderKind}. Выберите папку внутри неё или выключите песочницу в настройках.", $"Sandbox access is limited to the {FolderKind} folder. Choose a folder within it or turn off sandbox mode in settings."),
-                ToastKind.Warning);
-            return false;
-        }
-        try { Directory.CreateDirectory(folder); }
-        catch (Exception ex)
-        {
-            ShowToast(Tr("Эта папка недоступна: ", "This folder is unavailable: ") + ex.Message, ToastKind.Warning);
-            return false;
-        }
-        if (SaveEnv(new() { ["AGENT_WORKDIR"] = inside ? Path.GetRelativePath(AppPaths.AppFolder, folder) : folder }) is { } error)
-        {
-            ShowToast(Tr("Не удалось сохранить выбор в .env: ", "Could not save the selection to .env: ") + error, ToastKind.Error);
-            return false;
-        }
+        try { _agent.ProjectFolder = LocalProjectAccess.Select(_toolContext, dialog.FolderName); await _agent.SaveSettingsAsync(); }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException) { ShowToast(ex.Message, ToastKind.Error); return; }
+        catch (ToolException ex) { ShowToast(ex.Message, ToastKind.Warning); return; }
         ApplyWorkDir();
-        ShowToast(Tr("Агент работает в папке ", "Working folder: ") + _toolContext.WorkingDirectory, ToastKind.Success);
-        return true;
+        SaveState();
     }
 
-    bool ConfirmRequestedWorkspace(string text)
+    async void UseServerWorkDir_Click(object s, RoutedEventArgs e)
     {
-        if (_paths.FindWorkspace(text) is not { } folder || PathHelper.SamePath(folder, _toolContext.WorkingDirectory)) return true;
-        if (!CanChangeWorkDir() || !DarkDialog.Ask(ActiveChatWindow, Tr("Сменить рабочую папку?", "Change working folder?"),
-                Tr("Агент сделает эту папку рабочей и продолжит с вашим запросом.", "The agent will use this folder as its working folder and continue with your request."),
-                Tr("Сменить и отправить", "Switch and send"), code: folder, delayed: true)) return false;
-        try
-        {
-            folder = _toolContext.Resolve(folder);
-            _toolContext.Resolve(PathHelper.FinalPath(folder));
-            _toolContext.GuardSecrets(folder);
-            _toolContext.GuardAppFiles(folder);
-        }
-        catch (ToolException ex)
-        {
-            ShowToast(ex.Message, ToastKind.Warning);
-            return false;
-        }
-        if (!Directory.Exists(folder))
-        {
-            ShowToast(Tr("Эта папка больше недоступна.", "This folder is no longer available."), ToastKind.Warning);
-            return false;
-        }
-        return TrySetWorkDir(folder);
+        if (_agent.HasActiveRun || ChatFileBusy) return;
+        _agent.ProjectFolder = null;
+        try { await _agent.SaveSettingsAsync(); }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException) { ShowToast(ex.Message, ToastKind.Error); return; }
+        ApplyWorkDir();
+        SaveState();
     }
-
     void OpenWorkDir_Click(object s, RoutedEventArgs e)
     {
-        try { Directory.CreateDirectory(_toolContext.WorkingDirectory); }
-        catch (Exception ex)
+        if (!Directory.Exists(_toolContext.WorkingDirectory))
         {
-            ShowToast(Tr("Не удалось создать рабочую папку: ", "Could not create working folder: ") + ex.Message, ToastKind.Error);
+            ShowToast(Tr("Эта папка больше недоступна.", "This folder is no longer available."), ToastKind.Warning);
             return;
         }
         FileActions.OpenFolder(_toolContext.WorkingDirectory);
@@ -456,52 +367,43 @@ public partial class MainWindow
             await RetryAsync();
             return;
         }
-        bool canRunLocally = attachments.Count == 0 && (LocalActionRouter.Match(text) != null || LocalActionRouter.Diagnosis(text) != null ||
-            !_agent.WorkMode && !_config.Sandbox && _config.LocalModel != null && AdaptiveModelRouter.IsSimple(text));
-        if ((canRunLocally ? CurrentModel() ?? "" : ModelForRequest()) is not { } model) return;
-        if (!ConfirmRequestedWorkspace(text)) return;
+        if (ModelForRequest() is not { } model) return;
         ComposerDraft = "";
         ClearPendingAttachments();
         await SubmitTaskAsync(text, attachments, model);
     }
 
-    Task SubmitTaskAsync(string text, IReadOnlyList<Attachment> attachments, string model, bool fromVoice = false, ReplyLanguage? replyLanguage = null)
+    Task SubmitTaskAsync(string text, IReadOnlyList<Attachment> attachments, string model, bool fromVoice = false,
+        bool improveDictation = false, string? retryOf = null, ServerConversation.VoicePreparation? voiceDraft = null)
     {
         var history = _agent.HistoryView;
         if (Enumerable.Range(_renderedHistory.Count, Math.Max(0, history.Count - _renderedHistory.Count)).Count(history.IsUser) >= HistoryPageSize)
             RenderCurrentChat();
         ClearSubagents();
         ScrollToLatest();
-        var sentAt = DateTimeOffset.UtcNow;
-        return RunAgentAsync((agent, ct) => agent.RunAsync(text, attachments, model, ct, sentAt, useSelectedModel: fromVoice, replyLanguage: replyLanguage, fromVoice: fromVoice),
-            () => AddUserBubble(text, attachments, fromVoice));
+        return RunAgentAsync((agent, ct) => agent.RunAsync(text, attachments, model, ct, fromVoice, CurrentEffort(), _state.FastMode,
+            improveDictation, retryOf, voiceDraft),
+            () => AddUserBubble(voiceDraft?.Corrected ?? text, attachments, fromVoice, originalTranscript: voiceDraft?.Corrected != null ? text : null));
     }
 
-    string? ModelForRequest(bool openSettings = true)
+    string? ModelForRequest()
     {
-        if (_config.Provider == AgentProvider.ChatGpt && (_signIn != null || _chatGptSigningOut))
-        {
-            ShowToast(Tr("Дождитесь завершения входа или выхода из ChatGPT.", "Wait for ChatGPT sign-in or sign-out to finish."), ToastKind.Warning);
-            return null;
-        }
-        if (_provider == null)
-        {
-            ShowToast(NotReadyText(), ToastKind.Warning, openSettings ? null : Tr("Настройки", "Settings"), openSettings ? null : ShowKeySettings);
-            if (openSettings && _compactChat == null) ShowSettings();
-            return null;
-        }
+        if (_server?.Authenticated != true) return null;
         if (CurrentModel() is { } model) return model;
-        ShowToast(_loadingModelCatalog ? Tr("Подождите, загружается список моделей.", "Wait for the model list to load.")
-            : Tr("Откройте меню модели и выберите «Обновить список моделей».", "Open the model menu and select Refresh model list."), ToastKind.Warning);
+        if (!_loadingModelCatalog)
+        {
+            if (_selectedProvider.Length == 0) return "";
+            OpenProviderSetup(ProviderGroup(_selectedProvider));
+            return null;
+        }
+        ShowToast(Tr("Подождите, загружается список моделей.", "Wait for the model list to load."), ToastKind.Warning);
         return null;
     }
-
     async Task RetryAsync()
     {
-        if (ChatSubmitBusy || _cts != null || !_agent.CanContinue ||
-            (_agent.PendingLocalCommand != null || _agent.PendingDiagnosis != null ? CurrentModel() ?? "" : ModelForRequest()) is not { } model) return;
+        if (ChatSubmitBusy || _cts != null || !_agent.CanContinue || _server?.Authenticated != true) return;
         ScrollToLatest();
-        await RunAgentAsync((agent, ct) => agent.ContinueAsync(model, ct), () =>
+        await RunAgentAsync((agent, ct) => agent.ContinueAsync(ct), () =>
         {
             RemoveErrorCard();
             HideChangeCards();
@@ -510,7 +412,7 @@ public partial class MainWindow
         });
     }
 
-    Task RunAgentAsync(Func<AgentRunner, CancellationToken, Task> run, Action prepare)
+    Task RunAgentAsync(Func<ServerConversation, CancellationToken, Task> run, Action prepare)
     {
         var agent = _agent;
         if (agent.ChatPath is { } path) _chatErrors.Remove(path);
@@ -519,10 +421,10 @@ public partial class MainWindow
         return ExecuteRunAsync(agent, session, run);
     }
 
-    async Task ExecuteRunAsync(AgentRunner agent, ChatRun session, Func<AgentRunner, CancellationToken, Task> run)
+    async Task ExecuteRunAsync(ServerConversation agent, ChatRun session, Func<ServerConversation, CancellationToken, Task> run)
     {
         var cts = session.Cancellation;
-        using var access = _toolContext.FileAccess.Begin();
+        using var access = agent.Context.FileAccess.Begin();
         try
         {
             session.Prepare();
@@ -535,17 +437,12 @@ public partial class MainWindow
             if (!ActiveChatWindow.IsActive && _talk == null) WindowEffects.CompletionSound();
             WindowEffects.Flash(ActiveChatWindow);
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested || session.LimitDeclined)
-        {
-            await agent.RecordStopAsync(cts.IsCancellationRequested ? Tr("Агент остановлен.", "Agent stopped.") : Tr("Агент остановлен: исчерпан ваш лимит расхода.", "Agent stopped. Your usage limit has been reached."));
-        }
         catch (OperationCanceledException)
         {
             ReportRunError(agent, Tr("Сервер не ответил за отведённое время. Проверьте подключение к интернету и повторите.", "The server did not respond in time. Check your connection and retry."), ErrorFix.Retry);
         }
         catch (ApiException ex)
         {
-            if (_provider is ChatGptClient) App.LogError(ex);
             ReportRunError(agent, ex.Message, FixFor(ex));
         }
         catch (NetworkRouteException ex)
@@ -567,6 +464,7 @@ public partial class MainWindow
             FinishTalkTask(agent, session.Voice, cts.IsCancellationRequested);
             cts.Dispose();
             _runs.Remove(agent);
+            if (session.DiscardTemporary) _ = agent.DiscardTemporaryAsync();
             if (_computerRun == session) UpdateComputerUseOverlay();
             if (_agent == agent)
             {
@@ -575,17 +473,11 @@ public partial class MainWindow
                 FinishProgress(Tr("Выполнение прервано", "Interrupted"));
                 FlushTurnFiles();
                 SyncCompactChat();
+                UpdateContextBanner();
                 SetRunning(false);
                 if (_compactChat == null && (!IsKeyboardFocusWithin || Keyboard.FocusedElement is not TextBoxBase)) ComposerFocus.Focus();
             }
-            SyncChat(agent, touched: true);
-            if (!AnyRunning) _ = RefreshGitBranchAsync();
-            if (_provider is not ChatGptClient)
-            {
-                _ = RefreshUsageAsync();
-                _ = _chatGpt.RenewAsync();
-            }
-            else if (!AnyRunning && !_chatGpt.PlanAllowed) ApplyProvider();
+            if (agent.Session == _server) SyncChat(agent, touched: true);
             if (_agent == agent && _talkTasks.ContainsKey(agent)) _ = Dispatcher.InvokeAsync(StartQueuedTalkTask);
         }
     }
@@ -618,7 +510,7 @@ public partial class MainWindow
     void Window_PreviewKeyDown(object s, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (IsShown(SearchLayer)) return;
+        if (_authorization != null || IsShown(SearchLayer)) return;
         if (IsShown(PictureOverlay) && Keyboard.Modifiers == ModifierKeys.None && key is Key.Left or Key.Right)
         {
             MovePicture(key == Key.Left ? -1 : 1);
@@ -635,7 +527,6 @@ public partial class MainWindow
             else if (VoiceShown) CancelVoice();
             else if (_talk != null) EndTalk();
             else if (IsShown(SubagentsWorkspace)) CloseSubagents();
-            else if (IsShown(BrowserPane) && (_browserExpanded || BrowserPane.IsKeyboardFocusWithin)) CloseBrowser();
             else if (IsShown(QuestionHost)) StopAgent();
             else if (IsShown(PreviewPane)) ClosePreview();
             else if (_cts != null) StopAgent();
@@ -670,6 +561,13 @@ public partial class MainWindow
 
     void More_Click(object s, RoutedEventArgs e)
     {
+        if (!MoreMenu.Items.OfType<MenuItem>().Any(item => Equals(item.Tag, "server-signout")))
+        {
+            var signout = FileActions.Item(Tr("Выйти из аккаунта", "Sign out"), null, () => _ = SignOutServerAsync());
+            signout.Tag = "server-signout";
+            MoreMenu.Items.Add(new Separator());
+            MoreMenu.Items.Add(signout);
+        }
         MoreMenu.PlacementTarget = MoreButton;
         MoreMenu.IsOpen = true;
     }

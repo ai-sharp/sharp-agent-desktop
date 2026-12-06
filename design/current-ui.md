@@ -16,7 +16,7 @@ XAML names are in `MainWindow.xaml` unless a file is given.
 | § | Surface | XAML | Code |
 |---|---|---|---|
 | 2.1 | Window shell and layering | `RootGrid` (title, body, and status rows), `WorkArea` | `MainWindow.xaml.cs`, `MainWindow.Chrome.cs` |
-| 2.2 | Title row | the Grid with `SidebarToggle`, `ChatTitleText`, `ChatMenuButton`, `SubagentsOpenButton` and the caption buttons | `MainWindow.Chrome.cs`, `MainWindow.Sidebar.cs` (chat menu) |
+| 2.2 | Title row | the Grid with `SidebarToggle`, `ChatTitleText`, `ChatMenuButton` and the caption buttons | `MainWindow.Chrome.cs`, `MainWindow.Sidebar.cs` (chat menu) |
 | 2.3 | Sidebar and rail | `Sidebar` (local styles `SidebarItem`, `SidebarIcon`, `SidebarLabel`) | `MainWindow.Sidebar.cs` |
 | 2.4 | Chat area, empty state, scroll-to-bottom button | `EmptyChat`, `ChatScroll`, `ScrollDownButton` | `MainWindow.Chat.cs`, `MainWindow.ChatHistory.cs` |
 | 2.4.1 | Sticky progress panel | `ChatStickyHost` | `MainWindow.Chat.cs` |
@@ -41,7 +41,7 @@ XAML names are in `MainWindow.xaml` unless a file is given.
 | 2.22 | Context menus | implicit ContextMenu and MenuItem styles in `App.xaml` | `Ui/FileActions.cs` (`Item`, `BuildMenu`), `Ui/PopupPlacement.cs` |
 | 2.23 | Tooltips | implicit ToolTip style in `App.xaml` | `Ui/Converters.cs` (key badge), `Ui/PopupPlacement.cs` |
 | 2.26 | Browser pane | `BrowserPane` (local style `BrowserTabClose`) | `MainWindow.Browser.cs`, `Ui/BrowserView.cs`, `Ui/BrowserInterop.cs` |
-| 2.27 | Status row | `GitBranchButton`, `RuntimeStatus`, `PlatformStatus`, `StatusActions`, `ContextStatusMeter` | `MainWindow.Chrome.cs`, `MainWindow.Git.cs`, `MainWindow.ExtraTasks.cs`, `MainWindow.Usage.cs` |
+| 2.27 | Status row | `GitBranchButton`, `PlatformStatus`, `StatusActions`, `SubagentsOpenButton`, `ContextStatusMeter` | `MainWindow.Chrome.cs`, `MainWindow.Git.cs`, `MainWindow.ExtraTasks.cs`, `MainWindow.Subagents.cs`, `MainWindow.Usage.cs` |
 
 The built-in browser page is a native window drawn above WPF content: `BrowserPages` hides itself through style triggers while an overlay, a flyout or the dialog dim is shown. A new overlay must be added to those triggers.
 
