@@ -36,8 +36,6 @@ public sealed record Attachment(string Path, AttachmentKind Kind, long Size)
         _ => $"{(russian ? "файл" : "file")}, {PathHelper.FormatSize(Size)}",
     };
 
-    public JsonObject ToJson() => new() { ["path"] = Path, ["kind"] = Kind.ToString().ToLowerInvariant(), ["size"] = Size };
-
     public static List<Attachment> ListFrom(JsonObject message) =>
         message[ChatPresentation.AttachmentsField] is JsonArray array ? [.. array.Select(FromJson).OfType<Attachment>()] : [];
 

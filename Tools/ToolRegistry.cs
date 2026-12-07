@@ -24,7 +24,6 @@ public sealed partial class ToolRegistry
     readonly List<AgentTool> _tools;
     readonly ShellTools.Sessions _sessions = new();
     readonly SemaphoreSlim _documentRetryDialog = new(1);
-    internal Task CancelCommandsAsync() => _sessions.CancelAsync();
     internal string? PendingCommandOutput => _sessions.PendingOutput;
     readonly Dictionary<(bool Sandbox, bool Computer, bool Russian), JsonArray> _definitions = [];
 

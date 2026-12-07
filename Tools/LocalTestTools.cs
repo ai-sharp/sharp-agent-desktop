@@ -3,9 +3,6 @@ namespace SharpAgent.Tools;
 static partial class LocalTestTools
 {
     public const string Name = "local_tests";
-    internal static bool IsUiResult(string output) => output.StartsWith("Проверок пройдено:", StringComparison.Ordinal) ||
-        output.StartsWith("UI checks passed:", StringComparison.Ordinal) || output.StartsWith("Ошибка: UI-тест не пройден.", StringComparison.Ordinal) ||
-        output.StartsWith("Ошибка: UI test failed.", StringComparison.Ordinal);
     sealed record Check(string Target, string? Selector, string? Text, string? State);
     sealed record Suite(string Mode, Check[] Checks);
 

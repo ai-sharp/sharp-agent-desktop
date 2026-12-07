@@ -46,9 +46,6 @@ sealed class LocalVoice : IDisposable
 
     internal static string RussianVoice(string? voice) => voice is "aidar" or "baya" or "kseniya" or "eugene" or "denis" ? voice : "xenia";
     internal static bool FeminineRussianVoice(string? voice) => RussianVoice(voice) is "xenia" or "kseniya" or "baya";
-    internal static string RussianVoiceGuidance(bool feminine) => feminine
-        ? "\nUse feminine grammatical forms for your own first-person statements in Russian, such as «я готова» and «я проверила»."
-        : "\nUse masculine grammatical forms for your own first-person statements in Russian, such as «я готов» and «я проверил».";
     internal static string EnglishVoice(string? voice) => voice == "ryan" ? voice : "lessac";
 
     internal static VoiceActivityDetector Detector(float minimumSilenceSeconds = 0.55f)

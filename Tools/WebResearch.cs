@@ -41,9 +41,6 @@ static partial class WebResearch
         };
     }
 
-    internal static string? RepositoryIn(string text) =>
-        GitHubLink().Match(text) is { Success: true } match ? match.Groups["repo"].Value : null;
-
     internal static Task<string> ReadAsync(HttpClient client, ToolArgs args, CancellationToken ct)
     {
         var query = args.Optional("query");

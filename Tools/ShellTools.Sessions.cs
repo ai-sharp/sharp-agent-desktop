@@ -31,14 +31,6 @@ partial class ShellTools
         return checks.All(check => GitInspection().IsMatch(check)) ? string.Join("; ", checks.Select(check => Regex.Replace(check, @"[ \t]+", " "))) : null;
     }
 
-    internal static string? FileInspectionOf(ToolArgs args)
-    {
-        if (ShellOf(args) != CommandShell.PowerShell || args.Optional("session_id") != null || args.Int("yield_ms", 0) > 0 ||
-            args.Array("commands").Count > 0 || args.Optional("command") is not { Length: <= 4096 } command) return null;
-        var match = FileInspection().Match(command);
-        return match.Success ? match.Groups["path"].Value : null;
-    }
-
     internal static (string Key, string Output)? DiagnosticProbe(ToolArgs args, string output)
     {
         if (ShellOf(args) != CommandShell.PowerShell || args.Array("commands").Count > 0 ||
@@ -68,21 +60,6 @@ partial class ShellTools
 
     [GeneratedRegex(@"\ADate: [A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT\z", RegexOptions.CultureInvariant)]
     private static partial Regex HttpDate();
-
-    [GeneratedRegex("""
-        \A\s*(?:
-            Get-Content\s+(?:-(?:Literal)?Path\s+)?(?<quote>['"])(?<path>[\p{L}\p{N}._/\\\x20-]+)\k<quote>
-            (?:\s+-Encoding\s+UTF8)?(?:\s*\|\s*Select-Object\s+-Skip\s+\d{1,9}\s+-First\s+\d{1,9})?
-            |
-            \$p\s*=\s*(?<quote>['"])(?<path>[\p{L}\p{N}._/\\\x20-]+)\k<quote>\s*;\s*
-            \$a\s*=\s*Get-Content\s+(?:-(?:Literal)?Path\s+)?\$p(?:\s+-Encoding\s+UTF8)?\s*;\s*
-            for\s*\(\s*\$i\s*=\s*\d{1,9}\s*;\s*\$i\s+-le\s+\d{1,9}\s*;\s*\$i\+\+\s*\)\s*\{\s*
-            (?<guard>if\s*\(\s*\$i\s+-le\s+\$a\.(?:Length|Count)\s*\)\s*\{\s*)?
-            (?:(?<format>['"])\{0(?:,-?\d{1,2})?\}:\s*\{1\}\k<format>\s+-f\s+\$i\s*,\s*\$a\[\s*\$i\s*-\s*1\s*\]
-                |"\$i`:\s*\$\(\$a\[\s*\$i\s*-\s*1\s*\]\)")\s*;?\s*(?(guard)\}\s*)\}
-        )\s*;?\s*\z
-        """, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace)]
-    private static partial Regex FileInspection();
 
     [GeneratedRegex(@"\Agit[ \t]+(?:status(?:[ \t]+(?:--short|--branch|-s|-b|--porcelain(?:=v[12])?))*|diff(?:[ \t]+(?:--check|--stat|--name-only|--name-status|--cached|--staged|--no-ext-diff|--no-textconv))*(?:[ \t]+--(?:[ \t]+[\w.\\/-]+)*)?)\z")]
     private static partial Regex GitInspection();

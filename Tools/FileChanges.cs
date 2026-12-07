@@ -152,14 +152,4 @@ internal static class FileChanges
     }
 
     static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
-
-    public static string? CurrentHash(string path)
-    {
-        try
-        {
-            using var file = File.OpenRead(path);
-            return file.Length <= MaxSnapshotBytes ? Convert.ToHexString(SHA256.HashData(file)) : null;
-        }
-        catch (Exception ex) when (Expected(ex)) { return null; }
-    }
 }

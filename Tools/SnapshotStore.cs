@@ -27,13 +27,4 @@ sealed class SnapshotStore
             return (text, encoding);
         }
     }
-
-    public void Invalidate(string? path)
-    {
-        lock (_files)
-        {
-            if (path == null) _files.Clear();
-            else foreach (var file in _files.Keys.Where(file => PathHelper.IsInside(file, path)).ToArray()) _files.Remove(file);
-        }
-    }
 }

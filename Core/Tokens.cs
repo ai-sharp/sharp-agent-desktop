@@ -12,8 +12,6 @@ public static class Tokens
         return value.ToString("N0", culture);
     }
 
-    public static string ToMillions(long value) => (value / 1e6).ToString("0.###", UiLanguage.Culture);
-
     public static string Percent(double fraction) => Math.Round(Math.Clamp(fraction, 0, 1) * 100).ToString("0", UiLanguage.Culture) + "%";
 
     public static string Duration(TimeSpan time)

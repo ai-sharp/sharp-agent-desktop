@@ -28,14 +28,6 @@ static class LanguageDetector
 
     internal static ReplyLanguage? SpeechLanguageFor(string input, ReplyLanguage language) => TranslationRequest.IsMatch(input) ? null : language;
 
-    internal static bool IsForeignReply(string text, ReplyLanguage language)
-    {
-        var (russian, english, _, hasEnglish) = CountWords(text);
-        return language == ReplyLanguage.Russian
-            ? hasEnglish && (russian == 0 || english >= 4 && english >= russian * 2)
-            : russian > 0 && (english == 0 || russian >= 4 && russian >= english * 2);
-    }
-
     static (int Russian, int English, ReplyLanguage? First, bool HasEnglish) CountWords(string? text, bool voice = false)
     {
         if (string.IsNullOrWhiteSpace(text)) return default;
