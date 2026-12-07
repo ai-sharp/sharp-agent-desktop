@@ -67,6 +67,7 @@ public sealed class UiState
     public string? CurrentChat { get; set; }
     public string? Draft { get; set; }
     public string? ChatAccount { get; set; }
+    public Dictionary<string, string> LocalProjects { get; set; } = new();
     public UsageCache? Usage { get; set; }
     public string? LimitOverrideDay { get; set; }
     public Guid? SubscriptionDeviceId { get; set; }

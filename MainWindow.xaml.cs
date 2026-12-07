@@ -159,7 +159,7 @@ public partial class MainWindow
     }
     async void FolderButton_Click(object s, RoutedEventArgs e)
     {
-        if (_agent.HasActiveRun || ChatFileBusy) return;
+        if (_agent.CanContinue || ChatFileBusy) return;
         if (!_localProjectEnabled)
         {
             ShowToast(Tr("Для этого аккаунта сервер не включил выбор папки на ПК.", "The server has not enabled local folder selection for this account."));
@@ -171,8 +171,11 @@ public partial class MainWindow
             InitialDirectory = Directory.Exists(_toolContext.WorkingDirectory) ? _toolContext.WorkingDirectory : null
         };
         if (dialog.ShowDialog(this) != true) return;
-        try { _agent.ProjectFolder = LocalProjectAccess.Select(_toolContext, dialog.FolderName); await _agent.SaveSettingsAsync(); }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException) { ShowToast(ex.Message, ToastKind.Error); return; }
+        var agent = _agent;
+        var previous = agent.ProjectFolder;
+        try { agent.ProjectFolder = LocalProjectAccess.Select(_toolContext, dialog.FolderName); await agent.SaveSettingsAsync(); }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or JsonException)
+        { agent.ProjectFolder = previous; ShowToast(ex.Message, ToastKind.Error); return; }
         catch (ToolException ex) { ShowToast(ex.Message, ToastKind.Warning); return; }
         ApplyWorkDir();
         SaveState();
@@ -180,10 +183,13 @@ public partial class MainWindow
 
     async void UseServerWorkDir_Click(object s, RoutedEventArgs e)
     {
-        if (_agent.HasActiveRun || ChatFileBusy) return;
-        _agent.ProjectFolder = null;
-        try { await _agent.SaveSettingsAsync(); }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException) { ShowToast(ex.Message, ToastKind.Error); return; }
+        if (_agent.CanContinue || ChatFileBusy) return;
+        var agent = _agent;
+        var previous = agent.ProjectFolder;
+        agent.ProjectFolder = null;
+        try { await agent.SaveSettingsAsync(); }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or JsonException)
+        { agent.ProjectFolder = previous; ShowToast(ex.Message, ToastKind.Error); return; }
         ApplyWorkDir();
         SaveState();
     }
@@ -381,7 +387,7 @@ public partial class MainWindow
             RenderCurrentChat();
         ClearSubagents();
         ScrollToLatest();
-        return RunAgentAsync((agent, ct) => agent.RunAsync(text, attachments, model, ct, fromVoice, CurrentEffort(), _state.FastMode,
+        return RunAgentAsync((agent, ct) => agent.RunAsync(text, attachments, model, ct, fromVoice, fromVoice ? "none" : CurrentEffort(), _state.FastMode,
             improveDictation, retryOf, voiceDraft),
             () => AddUserBubble(voiceDraft?.Corrected ?? text, attachments, fromVoice, originalTranscript: voiceDraft?.Corrected != null ? text : null));
     }

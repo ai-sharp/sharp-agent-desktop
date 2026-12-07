@@ -268,6 +268,8 @@ public partial class MainWindow
 
     void ResetServerSession(string? error = null)
     {
+        _server?.Invalidate();
+        foreach (var run in _runs.Values.ToArray()) run.Cancellation.Cancel();
         SaveServerSession(null);
         _server = new(SharpServer.ParseAddress(_serverAddress));
         _serverSpeechRecognition = false;

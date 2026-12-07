@@ -56,6 +56,20 @@ public partial class MainWindow
         var agent = new ServerConversation(_server!, context, ResolveServerModel)
             { IsTemporary = temporary, ProjectFolder = inheritWorkspace ? _agent.ProjectFolder : null,
                 Provider = _selectedProvider, Model = _selectedModel };
+        var account = _state.ChatAccount;
+        if (account != null && _localProjectEnabled)
+        {
+            agent.LoadProjectGrant = id => _state.LocalProjects?.GetValueOrDefault(account + " " + id);
+            agent.SaveProjectGrant = (id, folder) =>
+            {
+                if (agent.Session != _server || _state.ChatAccount != account) return;
+                var grants = _state.LocalProjects ??= new();
+                var key = account + " " + id;
+                if (folder == null) grants.Remove(key);
+                else grants[key] = folder;
+                if (!_state.Save()) ShowToast(Tr("Не удалось сохранить разрешение на папку.", "Could not save the folder permission."), ToastKind.Warning);
+            };
+        }
         agent.ConfirmAsync = (request, ct) => Dispatcher.CheckAccess() ? ConfirmTaskAsync(agent, request, ct)
             : Dispatcher.InvokeAsync(() => ConfirmTaskAsync(agent, request, ct)).Task.Unwrap();
         agent.ClarifyAsync = (question, ct) => AskClarificationAsync(agent, question, ct);

@@ -14,6 +14,7 @@ sealed class SharpServer(Uri address, string? token = null)
     internal Uri Address => address;
     internal bool Authenticated => token != null;
     internal event Action? Expired;
+    internal void Invalidate() => token = null;
 
     internal static Uri ParseAddress(string value)
     {

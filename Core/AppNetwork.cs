@@ -9,11 +9,18 @@ internal sealed record NetworkSettings(NetworkMode Mode = NetworkMode.System, st
     string Port = "1080", string User = "", string Password = "", string Subscription = "", string Engine = "", string Node = "",
     string EngineSha256 = "")
 {
-    internal static NetworkSettings Load(Func<string, string?> read) => new(
-        Enum.TryParse<NetworkMode>(read("AGENT_NETWORK_MODE"), true, out var mode) && Enum.IsDefined(mode) ? mode : NetworkMode.System,
+    internal static NetworkSettings Load(Func<string, string?> read)
+    {
+        var raw = read("AGENT_NETWORK_MODE");
+        bool valid = string.IsNullOrWhiteSpace(raw) || Enum.TryParse<NetworkMode>(raw, true, out _) &&
+            Enum.IsDefined(Enum.Parse<NetworkMode>(raw, true));
+        return new(
+        valid && !string.IsNullOrWhiteSpace(raw) ? Enum.Parse<NetworkMode>(raw, true) : valid ? NetworkMode.System : NetworkMode.Proxy,
         read("AGENT_PROXY_SCHEME") ?? "socks5", read("AGENT_PROXY_HOST") ?? "", read("AGENT_PROXY_PORT") ?? "1080",
         read("AGENT_PROXY_USER") ?? "", read("AGENT_PROXY_PASSWORD") ?? "", read("AGENT_VPN_SUBSCRIPTION") ?? "",
-        read("AGENT_VPN_ENGINE") ?? "", read("AGENT_VPN_NODE") ?? "", read("AGENT_VPN_ENGINE_SHA256") ?? "");
+        read("AGENT_VPN_ENGINE") ?? "", read("AGENT_VPN_NODE") ?? "", read("AGENT_VPN_ENGINE_SHA256") ?? "")
+        { Blocked = valid ? null : "Некорректный режим сети. Выберите его заново в настройках." };
+    }
 
     internal void WriteTo(Dictionary<string, string?> values)
     {

@@ -93,7 +93,7 @@ static class LocalProjectAccess
             if (!Directory.Exists(directory)) return Result("failed", "The Windows working directory does not exist.");
             if (!await confirm(new(Tr("Выполнить команду PowerShell на этом ПК?", "Run this PowerShell command on this PC?"),
                     text, Tr("Выполнить", "Run"), Danger: true,
-                    Note: directory + "\n" + Tr("Команда получит права вашей учётной записи Windows.", "The command runs with your Windows account permissions.")), ct))
+                    Note: directory + "\n" + Tr("Команда получит права вашей учётной записи Windows.", "The command runs with your Windows account permissions.")) { NeedsUserAction = true }, ct))
                 return Result("denied", "The user declined the Windows command.");
             ct.ThrowIfCancellationRequested();
             await context.FileAccess.AcquireExclusiveAsync(ct);

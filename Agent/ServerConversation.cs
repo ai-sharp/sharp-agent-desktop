@@ -54,13 +54,18 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
     int _titleRevision;
     internal string[] NextActions { get; private set; } = [];
     internal string? ProjectFolder { get; set; }
+    internal Func<string, string?>? LoadProjectGrant { get; set; }
+    internal Action<string, string?>? SaveProjectGrant { get; set; }
     internal string Provider { get; set; } = "";
     internal string Model { get; set; } = "";
 
     internal async Task SaveSettingsAsync()
     {
-        if (ChatPath != null) await server.PatchAsync($"chats/{ChatPath}", new { settings = new {
-            project_folder = ProjectFolder ?? "", provider = Provider, model = Model } });
+        if (ChatPath is not { } id) return;
+        var folder = ProjectFolder;
+        await server.PatchAsync($"chats/{id}", new { settings = new {
+            project_folder = folder ?? "", provider = Provider, model = Model } });
+        SaveProjectGrant?.Invoke(id, folder);
     }
     internal IReadOnlyList<JsonNode> History => _history;
     internal ServerHistoryView HistoryView => new(_history);
@@ -117,9 +122,10 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
             LastRunStatus = Str(run["status"]);
             _lastRunId = Str(run["id"]);
             _history.Add(UserMessage(run));
-            if (Str(run["status"]) is "pending" or "running")
+            if (Str(run["status"]) is "pending" or "running" or "unknown")
             {
                 _activeRun = Str(run["id"]);
+                _activeProject = ProjectFolder;
                 _started = Date(run["created_at"]) ?? DateTimeOffset.UtcNow;
                 continue;
             }
@@ -155,9 +161,15 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
         _title = Str(chat["title"]);
         IsTemporary = Bool(chat["temporary"]) == true;
         WorkMode = Bool(chat["work_mode"]) != false;
+        ProjectFolder = ChatPath is { } id ? LoadProjectGrant?.Invoke(id) : null;
+        if (ProjectFolder is { } folder)
+        {
+            try { ProjectFolder = LocalProjectAccess.Select(context, folder); }
+            catch (Exception ex) when (ex is ToolException or IOException or UnauthorizedAccessException or ArgumentException) { ProjectFolder = null; }
+        }
         if (chat["settings"] is JsonObject settings)
         {
-            ProjectFolder = Str(settings["project_folder"]) is { Length: > 0 } folder ? folder : null;
+            // Remote chat settings cannot grant access to this computer.
             Provider = Str(settings["provider"]) ?? "";
             Model = Str(settings["model"]) ?? "";
         }
@@ -193,7 +205,7 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
     internal Task RunAsync(string text, IReadOnlyList<Attachment> attachments, string model, CancellationToken ct, bool fromVoice = false,
         string? effort = null, bool fast = false, bool improveDictation = false, string? retryOf = null, VoicePreparation? voiceDraft = null)
     {
-        if (_activeRun != null) throw new ApiException(Tr("В этом чате уже выполняется запрос.", "A request is already running in this chat."));
+        if (CanContinue) throw new ApiException(Tr("В этом чате уже выполняется запрос.", "A request is already running in this chat."));
         var choice = resolveModel(model);
         var project = ProjectFolder is { } folder ? LocalProjectAccess.Select(context, folder) : null;
         _pending = new(Guid.NewGuid().ToString(), text, attachments, choice.Provider, choice.Model, fromVoice, effort, fast, project, improveDictation, retryOf, voiceDraft);
@@ -257,6 +269,7 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            if (!server.Authenticated) return;
             var id = _activeRun ?? _pending?.Id;
             if (id != null && ChatPath != null)
             {
@@ -267,12 +280,17 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
             {
                 var result = (await server.GetAsync($"runs/{id}"))!;
                 _activeRun = id;
+                _activeProject = _pending.Project;
                 _started = Date(result["created_at"]) ?? DateTimeOffset.UtcNow;
                 _history.Add(UserMessage(result, _pending.Voice));
                 SubmissionAccepted?.Invoke();
             }
             _pending = null;
-            if (_activeRun != null) await FollowAsync(_activeRun, CancellationToken.None, stopping: true);
+            if (_activeRun != null)
+            {
+                using var stopTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await FollowAsync(_activeRun, stopTimeout.Token, stopping: true);
+            }
             else Stopped?.Invoke(Tr("Агент остановлен.", "Agent stopped."));
         }
     }
@@ -291,6 +309,11 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
                     return kind is not ("run.completed" or "run.cancelled" or "run.failed" or "run.interrupted" or "run.incomplete" or "run.unknown");
                 }, _cursor, ct);
                 var result = (await server.GetAsync($"runs/{id}", ct))!;
+                if (Str(result["status"]) == "unknown")
+                {
+                    LastRunStatus = "unknown";
+                    throw new ApiException(StatusText("unknown"));
+                }
                 if (Str(result["status"]) is not ("pending" or "running"))
                 {
                     Finish(result);
@@ -299,7 +322,7 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
                 failures = 0;
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && failures < 5 &&
-                (ex is HttpRequestException or IOException or OperationCanceledException or ApiException { Retryable: true } or ApiException { StatusCode: HttpStatusCode.TooManyRequests }))
+                (ex is HttpRequestException or IOException or JsonException or OperationCanceledException or ApiException { Retryable: true } or ApiException { StatusCode: HttpStatusCode.TooManyRequests }))
             {
                 Retrying?.Invoke(++failures, 5);
             }
@@ -571,7 +594,7 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
         var input = Str(run["input"]) ?? "";
         int marker = AttachmentStart(input, out var files);
         var original = marker < 0 ? input : input[..marker];
-        var corrected = Str(run["corrected_transcript"]);
+        var corrected = Str(run["corrected_transcript"]) is { Length: > 0 } text ? text : null;
         var message = Message("user", corrected ?? original, Date(run["created_at"]), voice || Bool(run["voice"]) == true);
         message[ChatPresentation.MetaField]!["run_id"] = Str(run["id"]);
         if (corrected != null) message[ChatPresentation.MetaField]!["original_transcript"] = original;

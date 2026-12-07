@@ -272,7 +272,7 @@ public partial class MainWindow
         _state.LargeChatText = _settingsLargeChatText;
         ChatTextSize.Extra = _settingsLargeChatText ? 1 : 0;
         InputBox.FontSize = 14 + ChatTextSize.Extra;
-        _state.Save();
+        bool saved = _state.Save();
         bool languageChanged = UiLanguage.Current.Value.IsRussian != _config.RussianLanguage;
         ApplyConfig();
         if (languageChanged)
@@ -282,7 +282,8 @@ public partial class MainWindow
         }
         if (languageChanged || textSizeChanged) RenderCurrentChat();
         CloseSettings();
-        ShowToast(Tr("Настройки сохранены", "Settings saved"), ToastKind.Success);
+        if (saved) ShowToast(Tr("Настройки сохранены", "Settings saved"), ToastKind.Success);
+        else ShowToast(Tr("Не удалось сохранить часть настроек на диске.", "Could not save some settings to disk."), ToastKind.Warning);
     }
 
     void ShowSettingsError(string message)
