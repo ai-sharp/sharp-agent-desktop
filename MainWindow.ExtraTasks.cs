@@ -234,7 +234,6 @@ public partial class MainWindow
         }
         var agent = stored ?? CreateAgent(temporary: true, inheritWorkspace: true);
         agent.ParentChat = parent;
-        agent.ClarifyAsync = null;
         var voice = new TalkTaskStatus();
         var title = stored?.DisplayTitle ?? VoiceDetail(input?.TaskText?.Split('\n', 2)[0] ?? input?.Text, 110);
         var task = new ExtraTask(owner, title ?? Tr("Дополнительная задача", "Additional task"), voice) { ServerId = agent.ChatPath };
@@ -247,6 +246,13 @@ public partial class MainWindow
         {
             task.Status = agent.LastRunStatus == "completed" ? Tr("Выполнено", "Done")
                 : agent.LastRunStatus is { } status ? ServerConversation.StatusText(status) : Tr("Запуск не создан", "No run was created");
+            try
+            {
+                await agent.ReplayPresentationAsync(child => entries.Add(new(child.Title + " · " + child.Status, child.Result, Tool: true, Warning: child.Failed)),
+                    call => AddExtraTool(task, entries, call), result => FinishExtraTool(task, entries, result));
+            }
+            catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or IOException or OperationCanceledException)
+            { App.LogError(ex); }
             if (agent.LastAnswerText() is { Length: > 0 } answer) entries.Add(new(answer));
             else entries.Add(new(task.Status));
             return;

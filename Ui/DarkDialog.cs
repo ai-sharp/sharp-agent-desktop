@@ -114,6 +114,32 @@ public sealed class DarkDialog : Window
         return dialog.Run() == true ? Choice.Confirm : result;
     }
 
+    internal static string? AskText(Window owner, string title, Clarification question, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var body = new StackPanel();
+        body.Children.Add(ReadOnlyText(question.Question, "TextSoft", Theme.Ui, 14, 240));
+        var input = new TextBox { Style = Theme.Style("FieldTextBox"), MaxLength = 4000, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MinHeight = 60 };
+        foreach (var choice in question.Choices)
+        {
+            var button = new Button { Style = Theme.Style("RowButton"), Content = choice, Margin = new(0, 4, 0, 0) };
+            button.Click += (_, _) => input.Text = choice;
+            body.Children.Add(button);
+        }
+        body.Children.Add(input);
+        var ok = new Button { Content = Tr("Отправить", "Send"), IsDefault = true, IsEnabled = false, Style = Theme.Style("PrimaryButton"), Margin = new(8, 0, 0, 0) };
+        var cancel = new Button { Content = Tr("Остановить задачу", "Stop task"), IsCancel = true };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new(0, 24, 0, 0), Children = { cancel, ok } };
+        var dialog = new DarkDialog(owner, title, body, buttons);
+        input.TextChanged += (_, _) => ok.IsEnabled = !string.IsNullOrWhiteSpace(input.Text);
+        ok.Click += (_, _) => dialog.DialogResult = true;
+        cancel.Click += (_, _) => dialog.DialogResult = false;
+        dialog.Loaded += (_, _) => input.Focus();
+        using var cancellation = ct.Register(() => _ = dialog.Dispatcher.InvokeAsync(() => { if (dialog.IsVisible) dialog.Close(); }));
+        return dialog.Run() == true ? input.Text.Trim() : null;
+    }
+
     public static void Show(Window owner, string title, FrameworkElement content, string? closeText = null)
     {
         var close = new Button { Content = closeText ?? Tr("Закрыть", "Close"), IsCancel = true, IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 24, 0, 0) };

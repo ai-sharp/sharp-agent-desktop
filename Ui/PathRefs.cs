@@ -1,6 +1,6 @@
 namespace SharpAgent.Ui;
 
-public sealed class PathRefs(Func<string> workingDirectory)
+public sealed class PathRefs(Func<string> workingDirectory, Func<string, bool>? permitted = null)
 {
     const int MaxPathLength = 400;
     const string Forbidden = "<>\"|?*\n\r\t`", TrailingPunctuation = ".,;:!?)]}»\"'… \u00A0";
@@ -24,13 +24,15 @@ public sealed class PathRefs(Func<string> workingDirectory)
                 text = Path.Combine(workingDirectory(), text);
             }
             var full = Path.GetFullPath(text);
-            return IsOnLocalDrive(full) && Path.Exists(full) ? full : null;
+            return IsOnLocalDrive(full) && Path.Exists(full) && IsPermitted(full) ? full : null;
         }
         catch
         {
             return null;
         }
     }
+
+    internal bool IsPermitted(string path) => permitted?.Invoke(path) != false;
 
     public (int Length, string FullPath)? MatchBarePath(string text, int start)
     {

@@ -29,7 +29,7 @@ public sealed class ChatLinks(Window owner, PathRefs paths, Action<string> openI
             ToolTip = HintFor(path), Style = LinkStyle,
             Inlines = { new Run(GlyphFor(path) + "\u00A0") { FontFamily = Theme.Icons, FontSize = 13, BaselineAlignment = BaselineAlignment.Center }, new Run(text) },
         };
-        link.Click += (_, _) => Click(path);
+        link.Click += (_, _) => { if (paths.IsPermitted(path)) Click(path); };
         link.ContextMenu = FileActions.BuildMenu(owner, path);
         FileActions.EnableDragOut(link, path);
         return link;

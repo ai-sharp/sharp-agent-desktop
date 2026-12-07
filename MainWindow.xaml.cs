@@ -28,7 +28,17 @@ public partial class MainWindow
         PlatformStatus.Text = $"Windows-{RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}";
         ChatTextSize.Extra = _state.LargeChatText ? 1 : 0;
         InputBox.FontSize = 14 + ChatTextSize.Extra;
-        _paths = new(() => _toolContext.WorkingDirectory);
+        _paths = new(() => _toolContext.WorkingDirectory, path =>
+        {
+            try
+            {
+                var full = _toolContext.Resolve(path);
+                _toolContext.GuardSecrets(full);
+                _toolContext.GuardAppFiles(full);
+                return true;
+            }
+            catch (Exception ex) when (ex is ToolException or IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+        });
         _links = new(this, _paths, OpenInApp);
         _markdown = new(_links.Markdown with { WorkspaceLink = ServerFileLink });
         ChatScroll.PreviewMouseWheel += ChatScroll_PreviewMouseWheel;

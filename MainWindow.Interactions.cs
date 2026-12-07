@@ -5,6 +5,15 @@ public partial class MainWindow
     async Task<string> AskClarificationAsync(ServerConversation agent, Clarification question, CancellationToken ct)
     {
         var run = _runs[agent];
+        if (run.Extra is { } extra)
+        {
+            var owner = _extraTaskWindow is { IsVisible: true } window ? window : ActiveChatWindow;
+            var answer = DarkDialog.AskText(owner, extra.Title, question, ct);
+            if (answer != null) return answer;
+            run.Cancellation.Cancel();
+            ct.ThrowIfCancellationRequested();
+            throw new OperationCanceledException();
+        }
         var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         run.AnswerQuestion = text => reply.TrySetResult(text);
         AnnounceTalkTask(agent, question.Question, question.Question, () => !reply.Task.IsCompleted);

@@ -143,15 +143,23 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
         }
     }
 
-    internal async Task ReplaySubagentsAsync(Action<SubagentUpdate> show)
+    internal async Task ReplaySubagentsAsync(Action<SubagentUpdate> show) =>
+        await ReplayPresentationAsync(show);
+
+    internal async Task ReplayPresentationAsync(Action<SubagentUpdate> show, Action<ToolCallEvent>? started = null,
+        Action<ToolResultEvent>? finished = null)
     {
         if (HasActiveRun || _lastRunId is not { } id) return;
         var replay = new ServerConversation(server, context, resolveModel);
         replay.SubagentChanged += show;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        replay.ToolCallStarted += started;
+        replay.ToolCallFinished += finished;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await server.ReadEventsAsync(id, async (kind, _, data) =>
         {
-            if (kind is "subagent.start" or "subagent.complete") await replay.HandleEventAsync(id, kind, data, timeout.Token);
+            if (kind is "subagent.start" or "subagent.complete" ||
+                started != null && (kind is "tool.started" or "tool.completed" or "tool.failed"))
+                await replay.HandleEventAsync(id, kind, data, timeout.Token);
             return true;
         }, null, timeout.Token);
     }
@@ -329,7 +337,7 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
                 }
                 if (!stopping && before["pending_controls"] is JsonArray controls)
                     foreach (var control in controls.OfType<JsonObject>())
-                        if (Str(control["kind"]) is "approval" or "clarify" and var controlKind)
+                        if (Str(control["kind"]) is { } controlKind && (controlKind is "approval" or "clarify"))
                             await HandleEventAsync(id, controlKind + ".request", control, ct);
                 await server.ReadEventsAsync(id, async (kind, cursor, data) =>
                 {
