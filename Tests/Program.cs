@@ -641,10 +641,9 @@ static async Task VoiceDownloadResumeAsync(string root)
         "voice download retries from the byte saved before an interrupted response");
     File.WriteAllBytes(path, bytes[..6]);
     using var ignoresRange = new HttpClient(new DownloadHandler(_ => new(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) }));
-    bool rejected = false;
-    try { await ResumableDownload.FetchAsync(ignoresRange, "https://example.org/model", path, bytes.Length, hash, null, default); }
-    catch (IOException) { rejected = true; }
-    Check(rejected && File.ReadAllBytes(path).SequenceEqual(bytes[..6]), "a server ignoring the range cannot overwrite the saved portion");
+    await ResumableDownload.FetchAsync(ignoresRange, "https://example.org/model", path, bytes.Length, hash, null, default);
+    Check(File.ReadAllBytes(path).SequenceEqual(bytes), "a server ignoring the range restarts and verifies the whole file");
+    File.WriteAllBytes(path, bytes[..6]);
     await ResumableDownload.FetchAsync(http, "https://example.org/model", path, bytes.Length, hash, null, default);
     Check(offsets[^1] == 6 && File.ReadAllBytes(path).SequenceEqual(bytes), "a fresh download invocation resumes the saved file");
 }
@@ -664,7 +663,7 @@ static async Task AppUpdateResumeAsync(string root)
     };
     var installed = new Version(1, 9, 2);
     var expected = AppUpdates.FindRelease(release, installed);
-    Check(expected is { DownloadUrl: "https://github.com/Flugih/sharp-agent/releases/download/v2.0.0/SharpAgent-Setup.exe" } &&
+    Check(expected is { DownloadUrl: "https://github.com/ai-sharp/sharp-agent-desktop/releases/download/v2.0.0/SharpAgent-Setup.exe" } &&
         AppUpdates.FindRelease(release, new Version(2, 0, 0)) == null, "updates require a newer release and use the fixed repository URL");
     release["prerelease"] = true;
     Check(AppUpdates.FindRelease(release, installed) == null, "prerelease installers are excluded from automatic updates");

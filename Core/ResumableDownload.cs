@@ -27,7 +27,17 @@ static class ResumableDownload
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 if (offset > 0 && supportsRanges) request.Headers.Range = new RangeHeaderValue(offset, null);
                 using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token).ConfigureAwait(false);
+                if (offset > 0 && supportsRanges && response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+                {
+                    output.SetLength(0);
+                    throw new HttpRequestException("Restarting a rejected partial download.");
+                }
                 response.EnsureSuccessStatusCode();
+                if (offset > 0 && supportsRanges && response.StatusCode == HttpStatusCode.OK)
+                {
+                    output.SetLength(0);
+                    output.Position = offset = 0;
+                }
                 long end = size;
                 if (offset > 0 && supportsRanges)
                 {

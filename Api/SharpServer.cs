@@ -52,7 +52,15 @@ sealed class SharpServer(Uri address, string? token = null)
         using var response = await Http.SendAsync(request, ct);
         await CheckAsync(response, ct);
         var result = await response.Content.ReadFromJsonAsync<JsonNode>(ct);
-        return Str(result?["path"]) ?? throw new JsonException();
+        return UploadedPath(result);
+    }
+
+    internal static string UploadedPath(JsonNode? result)
+    {
+        var path = Str(result?["workspace_path"] ?? result?["path"]);
+        if (path == null || !path.StartsWith("sharp-uploads/", StringComparison.Ordinal) || FileInWorkspace(path) == null)
+            throw new JsonException("Invalid attachment path.");
+        return path;
     }
 
     internal static WorkspaceFile? FileInWorkspace(string path)
@@ -129,25 +137,48 @@ sealed class SharpServer(Uri address, string? token = null)
         using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         await CheckAsync(response, timeout.Token);
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(timeout.Token));
+        const int maxEvent = 1 << 20;
         string? kind = null, id = null;
         var data = new StringBuilder();
-        while (await reader.ReadLineAsync(timeout.Token) is { } line)
+        var line = new StringBuilder();
+        var buffer = new char[4096];
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory(), timeout.Token)) > 0)
         {
-            if (line.Length == 0)
+            for (int i = 0; i < read; i++)
             {
-                if (kind != null && id != null && data.Length != 0 && !await handle(kind, id, JsonNode.Parse(data.ToString()))) return;
-                kind = id = null;
-                data.Clear();
+                if (buffer[i] != '\n')
+                {
+                    if (line.Length >= maxEvent) throw new IOException("SSE line exceeds the size limit.");
+                    line.Append(buffer[i]);
+                    continue;
+                }
+                var value = line.ToString().TrimEnd('\r');
+                line.Clear();
+                if (value.Length == 0)
+                {
+                    if (kind != null && id != null && data.Length != 0 && !await handle(kind, id, JsonNode.Parse(data.ToString()))) return;
+                    kind = id = null;
+                    data.Clear();
+                }
+                else if (value.StartsWith("event:", StringComparison.Ordinal)) kind = value[6..].TrimStart(' ');
+                else if (value.StartsWith("id:", StringComparison.Ordinal)) id = value[3..].TrimStart(' ');
+                else if (value.StartsWith("data:", StringComparison.Ordinal))
+                {
+                    if (data.Length + value.Length > maxEvent) throw new IOException("SSE event exceeds the size limit.");
+                    data.AppendLine(value[5..].TrimStart(' '));
+                }
             }
-            else if (line.StartsWith("event: ", StringComparison.Ordinal)) kind = line[7..];
-            else if (line.StartsWith("id: ", StringComparison.Ordinal)) id = line[4..];
-            else if (line.StartsWith("data: ", StringComparison.Ordinal)) data.AppendLine(line[6..]);
         }
     }
 
     HttpRequestMessage Request(HttpMethod method, string path)
     {
-        var request = new HttpRequestMessage(method, new Uri(address, path));
+        var target = new Uri(address, path);
+        if (target.Scheme != address.Scheme || target.Authority != address.Authority ||
+            !target.AbsolutePath.StartsWith(address.AbsolutePath, StringComparison.Ordinal))
+            throw new ApiException("Invalid server API path.");
+        var request = new HttpRequestMessage(method, target);
         if (token != null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return request;
     }
