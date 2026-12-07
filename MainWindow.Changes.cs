@@ -158,23 +158,25 @@ public partial class MainWindow
         if (pending.Length == 0 || pending.Any(file => file.Change == null) || !DarkDialog.Ask(this, Tr("Отменить изменения?", "Undo changes?"),
                 Tr("Прежние версии файлов будут восстановлены. Новые файлы будут удалены навсегда.", "Previous versions will be restored. New files will be permanently deleted."), Tr("Отменить изменения", "Undo changes"), Tr("Оставить", "Keep"), danger: true))
             return;
-        var restored = new List<(FileChange, int)>();
         int restoredFiles = 0;
-        using var access = _toolContext.FileAccess.Begin();
+        var context = _toolContext;
+        using var access = context.FileAccess.Begin();
         try
         {
-            foreach (var file in pending)
+            await Task.Run(() =>
             {
-                FileChanges.EnsureRestorable(_toolContext, file.Change!);
-                _toolContext.FileAccess.Reserve(file.Path);
-            }
-            foreach (var file in pending)
-            {
-                FileChanges.Restore(_toolContext, file.Change!);
-                files[Array.IndexOf(files, file)] = file with { Undone = true };
-                restored.Add((file.Change!, file.Steps));
-                restoredFiles++;
-            }
+                foreach (var file in pending)
+                {
+                    FileChanges.EnsureRestorable(context, file.Change!);
+                    context.FileAccess.Reserve(file.Path);
+                }
+                foreach (var file in pending)
+                {
+                    FileChanges.Restore(context, file.Change!);
+                    files[Array.IndexOf(files, file)] = file with { Undone = true };
+                    restoredFiles++;
+                }
+            });
             ShowToast(Tr("Изменения отменены", "Changes undone"), ToastKind.Success);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ToolException)
@@ -183,7 +185,7 @@ public partial class MainWindow
         }
         finally
         {
-            if (restored.Count > 0)
+            if (restoredFiles > 0)
             {
                 if (_previewChanges == null && _previewDiff == null && _previewPath != null &&
                     files.Any(file => file.Undone && PathHelper.SamePath(file.Path, _previewPath))) RenderPreviewBody();

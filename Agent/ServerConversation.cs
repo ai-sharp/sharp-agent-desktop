@@ -356,7 +356,16 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
                             Str(action?["text"]) is not { Length: > 0 } text) break;
                         using var lease = CancellationTokenSource.CreateLinkedTokenSource(ct);
                         lease.CancelAfter(TimeSpan.FromMilliseconds(Long(action?["lease_ms"]) - 1000));
-                        try { result = await LocalProjectAccess.ExecuteAsync(context, root, operation, path, text, (int)Long(action?["seconds"]), confirm, lease.Token); }
+                        try
+                        {
+                            result = await LocalProjectAccess.ExecuteAsync(context, root, operation, path, text, (int)Long(action?["seconds"]), confirm, lease.Token, outcome =>
+                            {
+                                var toolId = "local-" + actionId;
+                                ToolCallStarted?.Invoke(new(toolId, PatchTool.Name, "{}"));
+                                ToolCallFinished?.Invoke(new(toolId, PatchTool.Name, LocalResearchEngine.Redact(outcome.Output), outcome.IsError, outcome.IsWarning, outcome.Diff)
+                                    { Change = outcome.Change, Changes = outcome.Changes });
+                            });
+                        }
                         catch (OperationCanceledException) when (!ct.IsCancellationRequested && lease.IsCancellationRequested)
                         { result = new { status = "failed", content = "The Windows operation expired." }; }
                     }

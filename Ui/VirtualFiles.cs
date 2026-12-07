@@ -9,7 +9,7 @@ public static class VirtualFiles
     const string Descriptor = "FileGroupDescriptorW";
     const int EntrySize = 592;
     const uint HasAttributes = 0x4, HasSize = 0x40, DirectoryAttribute = 0x10;
-    const long MaxBytes = 200L * 1024 * 1024;
+    const long MaxBytes = 20L * 1024 * 1024;
 
     [DllImport("ole32.dll")]
     static extern void ReleaseStgMedium(ref STGMEDIUM medium);
@@ -60,7 +60,7 @@ public static class VirtualFiles
 
     static byte[]? ReadContents(ComDataObject data, short format, int index, long? size)
     {
-        if (size > MaxBytes) return null;
+        if (size is < 0 or > MaxBytes) return null;
         var request = new FORMATETC
         {
             cfFormat = format, dwAspect = DVASPECT.DVASPECT_CONTENT, lindex = index, tymed = TYMED.TYMED_ISTREAM | TYMED.TYMED_HGLOBAL,
@@ -83,7 +83,7 @@ public static class VirtualFiles
 
     static byte[]? ReadStream(IStream stream)
     {
-        var result = new MemoryStream();
+        using var result = new MemoryStream();
         var buffer = new byte[81920];
         var read = Marshal.AllocCoTaskMem(sizeof(int));
         try

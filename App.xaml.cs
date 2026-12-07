@@ -96,7 +96,7 @@ public partial class App
         e.Handled = true;
         bool logged = LogError(e.Exception);
         MessageBox.Show(
-            Tr("В программе произошла ошибка. Переписка сохранена, работу можно продолжить.\n\n", "An application error occurred. Your chat was saved and you can continue.\n\n") + e.Exception.Message +
+            Tr("В программе произошла ошибка. Проверьте состояние чата перед продолжением.\n\n", "An application error occurred. Check the chat state before continuing.\n\n") + e.Exception.GetType().Name +
             (logged ? Tr("\n\nПодробности записаны в файл:\n", "\n\nDetails were saved to:\n") + AppPaths.ErrorLogPath : ""),
             "Sharp Agent", MessageBoxButton.OK, MessageBoxImage.Warning);
         if (MainWindow is not SharpAgent.MainWindow) Shutdown();
@@ -109,7 +109,7 @@ public partial class App
             var info = new FileInfo(AppPaths.ErrorLogPath);
             Directory.CreateDirectory(info.DirectoryName!);
             if (info.Exists && info.Length > 1024 * 1024) info.Delete();
-            File.AppendAllText(AppPaths.ErrorLogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] Sharp Agent {Version}\n{exception}\n\n",
+            File.AppendAllText(AppPaths.ErrorLogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] Sharp Agent {Version}\n{exception.GetType().FullName}\n{exception.StackTrace}\n\n",
                 new UTF8Encoding(false));
             return true;
         }

@@ -61,10 +61,11 @@ public partial class MainWindow
     {
         try
         {
-            var paths = VirtualFiles.Read(data).Select(file =>
+            var paths = VirtualFiles.Read(data).Take(Math.Max(0, MaxAttachments - _pendingAttachments.Count)).Select(file =>
             {
                 var path = NewAttachmentPath(file.Name);
-                File.WriteAllBytes(path, file.Data);
+                try { File.WriteAllBytes(path, file.Data); }
+                catch { if (File.Exists(path)) File.Delete(path); throw; }
                 return path;
             }).ToArray();
             if (paths.Length == 0) ShowToast(Tr("Эти файлы не удалось получить. Сохраните их в папку и перетащите оттуда.", "Could not access these files. Save them to a folder and drag them from there."), ToastKind.Warning);
@@ -140,6 +141,7 @@ public partial class MainWindow
         var path = NewAttachmentPath($"Снимок {DateTime.Now:yyyy-MM-dd HH.mm.ss}.png");
         if (Clipboard.GetDataObject() is { } data && data.GetDataPresent("PNG") && data.GetData("PNG") is MemoryStream png)
         {
+            if (png.Length > 20L * 1024 * 1024) return null;
             File.WriteAllBytes(path, png.ToArray());
             return path;
         }

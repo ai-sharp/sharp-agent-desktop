@@ -47,6 +47,7 @@ static class AppSearch
         }
         if (Includes(SearchArea.Chats))
         {
+            int pagesRead = 0;
             foreach (var chat in chats.OrderByDescending(chat => chat.Updated))
             {
                 ct.ThrowIfCancellationRequested();
@@ -54,9 +55,19 @@ static class AppSearch
                 var snippet = "";
                 if (!Matches(chat.Title))
                 {
-                    var history = await ServerConversation.ReadRunsAsync(server, chat.Path, ct);
-                    var match = history.SelectMany(run => new[] { ServerConversation.DisplayInput(Str(run["input"]) ?? ""), Str(run["output"]) ?? "" })
-                        .FirstOrDefault(Matches);
+                    string? match = null;
+                    for (int offset = 0; offset <= 100000; offset += 100)
+                    {
+                        if (pagesRead >= 100) { limited = true; break; }
+                        pagesRead++;
+                        if (await server.GetAsync($"chats/{chat.Path}/runs?offset={offset}", ct) is not JsonArray page) break;
+                        match = page.OfType<JsonObject>().SelectMany(run => new[]
+                        {
+                            Str(run["corrected_transcript"]) ?? "",
+                            ServerConversation.DisplayInput(Str(run["input"]) ?? ""), Str(run["output"]) ?? ""
+                        }).FirstOrDefault(Matches);
+                        if (match != null || page.Count < 100) break;
+                    }
                     if (match == null) continue;
                     snippet = Excerpt(match, query);
                 }

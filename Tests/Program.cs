@@ -17,6 +17,17 @@ using (var interrupted = new CancellationTokenSource())
     }
     catch (OperationCanceledException) when (interrupted.IsCancellationRequested) { }
 }
+const string uploadPath = "sharp-uploads/12345678-1234-1234-1234-123456789abc/note.txt";
+Check(SharpServer.UploadedPath(new JsonObject { ["workspace_path"] = uploadPath }) == uploadPath &&
+    SharpServer.UploadedPath(new JsonObject { ["path"] = uploadPath }) == uploadPath, "upload uses the server workspace_path and supports the legacy path");
+try
+{
+    SharpServer.UploadedPath(new JsonObject { ["workspace_path"] = "../secret.txt" });
+    throw new InvalidOperationException("Unsafe upload path was accepted.");
+}
+catch (System.Text.Json.JsonException) { }
+Check(NetworkSettings.Load(key => key == "AGENT_NETWORK_MODE" ? "broken" : null).Blocked != null,
+    "invalid network mode must not fall back to the system route");
 var root = Path.Combine(AppContext.BaseDirectory, "checks-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 Check(UsageInfo.Read(JsonUtil.ParseObject("""{"input_tokens":120,"output_tokens":30,"cache_read_tokens":50}""")!) == new UsageInfo(120, 30, 50),
@@ -43,14 +54,18 @@ Check(JsonUtil.Str(Project("project_list", ".")["content"]) == "sharp-agent-desk
     JsonUtil.Str(Project("project_list", "sharp-agent-desktop/data")["status"]) == "denied" &&
     JsonUtil.Str(Project("project_list", "../")["status"]) == "denied", "the parent project exposes Desktop source but not data or paths outside the selection");
 const string patch = "*** Begin Patch\n*** Add File: sharp-agent-desktop/bridge-test.txt\n+hello\n*** End Patch";
+ToolOutcome? localOutcome = null;
 async Task<JsonNode> LocalOperation(string kind, string path, string content, bool allow) =>
     System.Text.Json.JsonSerializer.SerializeToNode(await LocalProjectAccess.ExecuteAsync(projectContext, selectedProject, kind, path, content, 10,
-        (_, _) => Task.FromResult(allow), default))!;
+        (_, _) => Task.FromResult(allow), default, outcome => localOutcome = outcome))!;
 var patched = Path.Combine(desktopProject, "bridge-test.txt");
 await LocalOperation("project_patch", ".", patch, allow: false);
 Check(!File.Exists(patched), "denied project patch leaves the workspace unchanged");
 var applied = await LocalOperation("project_patch", ".", patch, allow: true);
 Check(JsonUtil.Str(applied["status"]) == "ok" && File.ReadAllText(patched).Trim() == "hello", "approved project patch writes inside selected root");
+Check(localOutcome?.Changes?.Any(change => PathHelper.SamePath(change.Path, patched)) == true ||
+    localOutcome?.Change is { } recorded && PathHelper.SamePath(recorded.Path, patched),
+    "local project patch retains file-change metadata");
 var escaped = await LocalOperation("project_patch", ".", patch.Replace("sharp-agent-desktop/bridge-test.txt", "../escaped.txt"), allow: true);
 Check(JsonUtil.Str(escaped["status"]) == "denied" && !File.Exists(Path.Combine(root, "escaped.txt")), "project patch rejects crossing the selected boundary");
 var command = await LocalOperation("project_command", "sharp-agent-desktop", "Get-Content -LiteralPath 'bridge-test.txt'", allow: true);

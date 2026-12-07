@@ -64,7 +64,7 @@ static class LocalProjectAccess
     }
 
     internal static async Task<object> ExecuteAsync(ToolContext context, string root, string kind, string path, string text, int seconds,
-        Func<ConfirmRequest, CancellationToken, Task<bool>> confirm, CancellationToken ct)
+        Func<ConfirmRequest, CancellationToken, Task<bool>> confirm, CancellationToken ct, Action<ToolOutcome>? completed = null)
     {
         try
         {
@@ -85,6 +85,7 @@ static class LocalProjectAccess
                 var outcome = await new ToolRegistry(scoped).ExecuteAsync(PatchTool.Name,
                     new JsonObject { ["patch"] = text }.ToJsonString(),
                     request => confirm(request, ct), ct);
+                completed?.Invoke(outcome);
                 return Result(outcome.IsError ? "failed" : "ok", outcome.Output);
             }
             if (context.SandboxRoot != null)
