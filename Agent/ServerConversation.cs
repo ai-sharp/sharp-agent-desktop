@@ -20,6 +20,7 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
 
     readonly List<JsonNode> _history = [];
     readonly Dictionary<string, string> _tools = [];
+    readonly HashSet<(string Kind, string Id, int Generation)> _answeredControls = [];
     readonly Dictionary<string, (string Title, DateTimeOffset Started)> _delegates = [];
     readonly StringBuilder _reasoning = new();
     ToolRegistry? _windows;
@@ -212,7 +213,7 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
         return ContinueAsync(ct);
     }
 
-    internal async Task ContinueAsync(CancellationToken ct)
+    internal async Task ContinueAsync(CancellationToken ct, bool resolveUnknown = false)
     {
         try
         {
@@ -265,7 +266,21 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
                 _pending = null;
                 SubmissionAccepted?.Invoke();
             }
-            if (_activeRun is { } id) await FollowAsync(id, ct);
+            if (_activeRun is { } id)
+            {
+                if (resolveUnknown && LastRunStatus == "unknown")
+                {
+                    var state = await server.GetAsync($"runs/{id}", ct);
+                    if (Str(state?["status"]) == "unknown" && state?["unknown_resolution"] is JsonObject resolution &&
+                        Str(resolution["admission_id"]) is { Length: > 0 } admission && int.TryParse(resolution["execution_generation"]?.ToString(), out int generation) &&
+                        ConfirmAsync is { } confirm && await confirm(new(
+                            Tr("Подтвердить неопределённый исход задачи?", "Acknowledge the uncertain task outcome?"),
+                            Tr("Убедитесь, что предыдущая операция больше не выполняется. Запрос не будет автоматически повторён.", "Check that the previous operation is no longer executing. The request will not be replayed automatically."),
+                            Tr("Подтвердить исход", "Acknowledge outcome"), Danger: true) { NeedsUserAction = true }, ct))
+                        await server.PostAsync($"runs/{id}/resolve-unknown", new { admission_id = admission, execution_generation = generation, confirm = true }, ct);
+                }
+                await FollowAsync(id, ct);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -301,8 +316,25 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
         {
             try
             {
+                var before = (await server.GetAsync($"runs/{id}", ct))!;
+                if (Str(before["status"]) == "unknown")
+                {
+                    LastRunStatus = "unknown";
+                    throw new ApiException(StatusText("unknown"));
+                }
+                if (Str(before["status"]) is not ("pending" or "running"))
+                {
+                    Finish(before);
+                    return;
+                }
+                if (!stopping && before["pending_controls"] is JsonArray controls)
+                    foreach (var control in controls.OfType<JsonObject>())
+                        if (Str(control["kind"]) is "approval" or "clarify" and var controlKind)
+                            await HandleEventAsync(id, controlKind + ".request", control, ct);
                 await server.ReadEventsAsync(id, async (kind, cursor, data) =>
                 {
+                    if (!long.TryParse(cursor, out long sequence) || sequence < 0) throw new JsonException("Invalid event cursor.");
+                    if (long.TryParse(_cursor, out long previous) && sequence <= previous) return true;
                     if (!stopping) await HandleEventAsync(id, kind, data, ct);
                     _cursor = cursor;
                     failures = 0;
@@ -465,6 +497,13 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
             case "clarify.request":
                 if (Str(data?["request_id"] ?? data?["prompt_id"]) is not { } request_id ||
                     !int.TryParse(data?["execution_generation"]?.ToString(), out int execution_generation)) break;
+                var controlKey = (kind, request_id, execution_generation);
+                if (_answeredControls.Contains(controlKey)) break;
+                var status = await server.GetAsync($"runs/{id}", ct);
+                if (Str(status?["status"]) is not ("pending" or "running") ||
+                    status?["pending_controls"] is JsonArray pending && !pending.OfType<JsonObject>().Any(prompt =>
+                        Str(prompt["prompt_id"] ?? prompt["request_id"]) == request_id &&
+                        Long(prompt["execution_generation"]) == execution_generation)) break;
                 try
                 {
                     if (kind == "approval.request" && ConfirmAsync != null)
@@ -472,15 +511,17 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
                         bool allow = await ConfirmAsync(new(Tr("Разрешить действие на сервере?", "Allow action on the server?"),
                             Str(data?["command"] ?? data?["description"]) ?? "", Tr("Разрешить", "Allow")) { NeedsUserAction = true }, ct);
                         await server.PostAsync($"runs/{id}/approval", new { request_id, execution_generation, choice = allow ? "once" : "deny" }, ct);
+                        _answeredControls.Add(controlKey);
                     }
                     else if (kind == "clarify.request" && ClarifyAsync != null)
                     {
                         var choices = data?["choices"] is JsonArray values ? values.Select(Str).OfType<string>().ToArray() : [];
                         var answer = await ClarifyAsync(new(Str(data?["question"]) ?? Tr("Уточните запрос", "Clarify the request"), choices), ct);
                         await server.PostAsync($"runs/{id}/clarify", new { request_id, execution_generation, answer }, ct);
+                        _answeredControls.Add(controlKey);
                     }
                 }
-                catch (ApiException ex) when (ex.Code is "approval_expired" or "approval_unavailable") { }
+                catch (ApiException ex) when (ex.Code is "approval_expired" or "approval_unavailable") { _answeredControls.Add(controlKey); }
                 break;
         }
     }
@@ -490,6 +531,7 @@ sealed class ServerConversation(SharpServer server, ToolContext context, Func<st
         ApplyTranscript(Str(run["id"]), Str(run["corrected_transcript"]));
         _activeRun = _cursor = _activeProject = null;
         _tools.Clear();
+        _answeredControls.Clear();
         foreach (var (child, info) in _delegates)
             SubagentChanged?.Invoke(new(child, info.Title, Tr("Прервано", "Interrupted"), info.Started,
                 DateTimeOffset.UtcNow - info.Started, Failed: true));

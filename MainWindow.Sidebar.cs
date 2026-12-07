@@ -194,6 +194,7 @@ public partial class MainWindow
 
     void SyncChat(ServerConversation agent, bool touched)
     {
+        if (agent.Session != _server) return;
         if (agent.ChatPath is { } path)
         {
             int index = _chats.FindIndex(c => c.Path == path);
@@ -352,16 +353,17 @@ public partial class MainWindow
     async Task OpenChatAsync(string path)
     {
         var running = RunningChat(path);
-        var agent = running ?? CreateAgent();
+        var recoverable = _recoverableChats.GetValueOrDefault(path);
+        var agent = running ?? recoverable ?? CreateAgent();
         var server = _server;
         try
         {
-            if (running == null) await agent.OpenAsync(path);
+            if (running == null && recoverable == null) await agent.OpenAsync(path);
             if (server != _server) return;
             HideBanner("chat");
             SelectChat(agent);
             _ = RestoreExtraTasksAsync(agent);
-            if (running == null && agent.HasActiveRun) _ = RunAgentAsync((chat, ct) => chat.ContinueAsync(ct), () => { });
+            if (running == null && agent.HasActiveRun && agent.LastRunStatus != "unknown") _ = RunAgentAsync((chat, ct) => chat.ContinueAsync(ct), () => { });
             else if (running == null) _ = RestoreSubagentsAsync(agent);
         }
         catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or OperationCanceledException)
@@ -397,6 +399,9 @@ public partial class MainWindow
             ShowToast(Tr("Не удалось удалить чат: ", "Could not delete chat: ") + ex.Message, ToastKind.Error);
             return;
         }
+        _recoverableChats.Remove(chat.Path);
+        if (_state.ChatAccount is { } account) _state.LocalProjects?.Remove(account + " " + chat.Path);
+        _state.Save();
         _chats.RemoveAll(c => c.Path == chat.Path);
         _chatErrors.Remove(chat.Path);
         _chatDrafts.Remove(chat.Path);

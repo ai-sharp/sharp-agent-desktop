@@ -262,6 +262,7 @@ public partial class MainWindow
     {
         if (_composerAction == ComposerAction.EndTalk) EndTalk();
         else if (_composerAction == ComposerAction.StartTalk) _ = StartTalkAsync();
+        else if (_composerAction == ComposerAction.Resume) _ = RetryAsync();
         else _ = SendAsync();
     }
 
@@ -315,7 +316,7 @@ public partial class MainWindow
         var loading = UpdateComposerLoading();
         _composerHasText = !string.IsNullOrWhiteSpace(ComposerDraft);
         bool running = _cts != null, hasDraft = _composerHasText || _pendingAttachments.Count > 0;
-        bool resume = !hasDraft && !running && _talk == null && _agent?.CanContinue == true;
+        bool resume = !running && _talk == null && _agent?.CanContinue == true;
         bool endTalk = _talk != null && !hasDraft;
         bool startTalk = !hasDraft && !endTalk && !resume;
         bool showSend = !VoiceShown && (!running || _talk != null);
@@ -418,7 +419,7 @@ public partial class MainWindow
     {
         if (ChatSubmitBusy || _cts != null || !_agent.CanContinue || _server?.Authenticated != true) return;
         ScrollToLatest();
-        await RunAgentAsync((agent, ct) => agent.ContinueAsync(ct), () =>
+        await RunAgentAsync((agent, ct) => agent.ContinueAsync(ct, resolveUnknown: true), () =>
         {
             RemoveErrorCard();
             HideChangeCards();
@@ -492,7 +493,15 @@ public partial class MainWindow
                 SetRunning(false);
                 if (_compactChat == null && (!IsKeyboardFocusWithin || Keyboard.FocusedElement is not TextBoxBase)) ComposerFocus.Focus();
             }
-            if (agent.Session == _server) SyncChat(agent, touched: true);
+            if (agent.Session == _server)
+            {
+                if (agent.ChatPath is { } path)
+                {
+                    if (agent.CanContinue) _recoverableChats[path] = agent;
+                    else _recoverableChats.Remove(path);
+                }
+                SyncChat(agent, touched: true);
+            }
             if (_agent == agent && _talkTasks.ContainsKey(agent)) _ = Dispatcher.InvokeAsync(StartQueuedTalkTask);
         }
     }

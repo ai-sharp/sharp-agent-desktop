@@ -32,6 +32,7 @@ public partial class MainWindow
     }
 
     readonly Dictionary<ServerConversation, ChatRun> _runs = [];
+    readonly Dictionary<string, ServerConversation> _recoverableChats = [];
     readonly Dictionary<string, (string Message, ErrorFix Fix)> _chatErrors = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, (string Text, Attachment[] Files)> _chatDrafts = new(StringComparer.OrdinalIgnoreCase);
     ComputerUseOverlay? _computerOverlay;

@@ -54,7 +54,7 @@ static class NativeChecks
         if (!text.Selection.Text.Contains("new one") || !text.Selection.Text.Contains("new two") ||
             text.Selection.Text.Contains("old one") || text.Selection.Text.Contains("40"))
             throw new InvalidOperationException("Diff selection must span code lines and exclude the gutter.");
-        var compact = new CompactChatWindow((_, _) => new StackPanel(), draft => new TextBlock { Text = draft });
+        var compact = new CompactChatWindow((_, _, _) => new StackPanel(), draft => new TextBlock { Text = draft });
         var attach = (Button)compact.FindName("CompactAttachButton");
         bool picked = false;
         compact.ChooseFiles += () => picked = true;

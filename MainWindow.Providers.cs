@@ -110,7 +110,7 @@ public partial class MainWindow
     static IEnumerable<ServerModel> ReadServerModels(JsonArray models) => models.OfType<JsonObject>()
         .Select(model => new ServerModel(Str(model["provider"]) ?? "", Str(model["model"]) ?? "",
             model["reasoning_efforts"] is JsonArray efforts
-                ? AppConfig.EffortLevels.Where(level => efforts.Any(value => Str(value) == level)).ToArray() : []))
+                ? efforts.Select(Str).OfType<string>().Where(level => level.Length > 0 && level.Length <= 40).Distinct().ToArray() : []))
         .Where(model => model.Provider.Length > 0 && model.Model.Length > 0)
         .DistinctBy(model => (model.Provider, model.Model)).OrderBy(model => model.Provider).ThenBy(model => model.Model);
 
@@ -231,7 +231,7 @@ public partial class MainWindow
         void ShowValue()
         {
             var value = values[(int)slider.Value];
-            var entry = value != null ? EffortNames[value] : ("Обычное", "Default", "как решит модель", "Model decides");
+            var entry = value != null ? EffortNames.GetValueOrDefault(value, (value, value, "", "")) : ("Обычное", "Default", "как решит модель", "Model decides");
             var (russian, english, russianHint, englishHint) = entry;
             var name = Tr(russian, english);
             var hint = Tr(russianHint, englishHint);
@@ -453,13 +453,36 @@ public partial class MainWindow
         if (_agent.HasActiveRun || _server is not { Authenticated: true } server ||
             (provider == _selectedProvider && model == _selectedModel)) return;
         var previous = CurrentModel();
-        await server.PatchAsync("settings", new { provider, model, language = _config.RussianLanguage ? "ru" : "en" });
-        if (_server != server) return;
+        var agent = _agent;
+        var oldProvider = _selectedProvider;
+        var oldModel = _selectedModel;
+        var oldChatProvider = agent.Provider;
+        var oldChatModel = agent.Model;
+        var language = _config.RussianLanguage ? "ru" : "en";
+        await server.PatchAsync("settings", new { provider, model, language });
+        if (_server != server || _agent != agent) return;
+        try
+        {
+            agent.Provider = provider;
+            agent.Model = model;
+            await agent.SaveSettingsAsync();
+        }
+        catch
+        {
+            agent.Provider = oldChatProvider;
+            agent.Model = oldChatModel;
+            if (_server == server && server.Authenticated)
+                try { await server.PatchAsync("settings", new { provider = oldProvider, model = oldModel, language }); }
+                catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or OperationCanceledException)
+                {
+                    App.LogError(ex);
+                    ShowToast(Tr("Настройки аккаунта могли измениться. Переподключитесь к серверу.", "Account settings may have changed. Reconnect to the server."), ToastKind.Warning);
+                }
+            throw;
+        }
+        if (_server != server || _agent != agent) return;
         _selectedProvider = provider;
         _selectedModel = model;
-        _agent.Provider = provider;
-        _agent.Model = model;
-        await _agent.SaveSettingsAsync();
         UpdateModelButton();
         if (previous != null && model.Length > 0 && _agent.History.Count > 0 && !SettingsOpen) AddModelChange(previous, model);
     }

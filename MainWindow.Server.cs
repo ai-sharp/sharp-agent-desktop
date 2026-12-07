@@ -120,6 +120,14 @@ public partial class MainWindow
                 Centered("Введите email и пароль, чтобы продолжить.", 14, "TextDim", 24),
             },
         };
+        var configuredAddress = Environment.GetEnvironmentVariable("SHARP_SERVER_URL")?.Trim();
+        var address = new TextBox
+        {
+            Style = Theme.Style("FieldTextBox"), MaxLength = 2048,
+            Text = string.IsNullOrWhiteSpace(configuredAddress) ? _serverAddress : configuredAddress,
+            IsReadOnly = !string.IsNullOrWhiteSpace(configuredAddress),
+        };
+        form.Children.Add(Field(Tr("Адрес сервера", "Server address"), address, Glyphs.Globe));
         var email = new TextBox { Style = Theme.Style("FieldTextBox"), MaxLength = 254 };
         var password = new PasswordBox { Style = Theme.Style("FieldPasswordBox"), MaxLength = 2048 };
         form.Children.Add(Field("Email или логин", email, "\uE715"));
@@ -150,7 +158,7 @@ public partial class MainWindow
             bool retryPassword = false;
             try
             {
-                var endpoint = ServerEndpoint();
+                var endpoint = SharpServer.ParseAddress(address.Text);
                 var server = new SharpServer(endpoint);
                 var result = await server.PostAsync("login", new { email = identity, password = enteredPassword });
                 if (result is not JsonObject session || AuthText(session["access_token"]) is not { } token)
@@ -287,6 +295,8 @@ public partial class MainWindow
         _extraTaskWindow?.Close();
         _extraTasks.Clear();
         _chatDrafts.Clear();
+        _recoverableChats.Clear();
+        _talkTasks.Clear();
         _chatErrors.Clear();
         ComposerDraft = "";
         ClearPendingAttachments();
