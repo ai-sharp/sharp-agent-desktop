@@ -7,21 +7,16 @@ sealed class TalkAudio(SherpaOnnx.VoiceActivityDetector vad)
     readonly float[] _recent = new float[32 * Rate];
     long _written, _previousEnd;
     long _lastSpeech = Environment.TickCount64;
-    long _speechStartedAt, _cueEchoUntil;
-    bool _speaking, _awaitingInterruption, _discardingCue;
+    long _speechStartedAt;
+    bool _speaking, _awaitingInterruption;
     Playback? _playback;
 
     internal bool IsQuiet => Environment.TickCount64 - Volatile.Read(ref _lastSpeech) >= QuietDelayMs;
 
     sealed record Playback(float[] Samples, long Started, long Stopped = long.MaxValue);
 
-    internal void BeginPlayback(short[] pcm, int rate, bool isCue)
+    internal void BeginPlayback(short[] pcm, int rate)
     {
-        if (isCue)
-        {
-            Volatile.Write(ref _cueEchoUntil, long.MaxValue);
-            return;
-        }
         var reference = new float[(int)((long)pcm.Length * Rate / rate)];
         for (int i = 0; i < reference.Length; i++)
         {
@@ -33,10 +28,9 @@ sealed class TalkAudio(SherpaOnnx.VoiceActivityDetector vad)
         Volatile.Write(ref _playback, new(reference, Environment.TickCount64));
     }
 
-    internal void EndPlayback(bool isCue)
+    internal void EndPlayback()
     {
-        if (isCue) Volatile.Write(ref _cueEchoUntil, Environment.TickCount64 + EchoTailMs);
-        else if (Volatile.Read(ref _playback) is { } playback)
+        if (Volatile.Read(ref _playback) is { } playback)
             Volatile.Write(ref _playback, playback with { Stopped = Environment.TickCount64 });
     }
 
@@ -51,13 +45,6 @@ sealed class TalkAudio(SherpaOnnx.VoiceActivityDetector vad)
     internal void Accept(float[] samples, Action speechStarted, Action<float[]> phraseReady)
     {
         long now = Environment.TickCount64;
-        if (now < Volatile.Read(ref _cueEchoUntil))
-        {
-            if (!_discardingCue) ResetInput();
-            _discardingCue = true;
-            return;
-        }
-        _discardingCue = false;
         var playback = Volatile.Read(ref _playback);
         bool echoWindow = playback != null && now - EchoTailMs < playback.Stopped;
         if (echoWindow && playback != null)

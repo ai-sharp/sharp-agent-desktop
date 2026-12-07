@@ -296,7 +296,8 @@ public partial class MainWindow
             {
                 if (input != null)
                     await agent.RunAsync(input.TaskText ?? input.Text, input.Attachments, model, run.Cancellation.Token, fromVoice: !input.Typed,
-                        effort: CurrentEffort(), fast: _state.FastMode, improveDictation: input.ImproveDictation);
+                        effort: input.Typed ? CurrentEffort() : "none", fast: _state.FastMode, improveDictation: input.ImproveDictation,
+                        voiceDraft: input.VoiceDraft);
                 else await agent.ContinueAsync(run.Cancellation.Token);
                 if (voice is { Failure: null, Report: null })
                     voice.Failure = Tr("Агент не вернул итоговый ответ.", "The agent did not return a final answer.");

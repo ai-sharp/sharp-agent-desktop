@@ -355,7 +355,11 @@ public partial class MainWindow
             if (ChatFileBusy) return;
             var draft = ComposerDraft.Trim().ReplaceLineEndings("\n");
             if (draft.Length == 0 && _pendingAttachments.Count == 0) return;
-            if (!talk.Input.Writer.TryWrite(new(draft, _pendingAttachments.ToArray(), true))) return;
+            if (!talk.Input.Writer.TryWrite(new(draft, _pendingAttachments.ToArray(), true)))
+            {
+                ShowToast(Tr("Очередь речи заполнена.", "Speech queue is full."), ToastKind.Warning);
+                return;
+            }
             ComposerDraft = "";
             ClearPendingAttachments();
             return;
@@ -371,6 +375,11 @@ public partial class MainWindow
         if (text.Length == 0 && attachments.Count == 0)
         {
             await RetryAsync();
+            return;
+        }
+        if (_agent.CanContinue)
+        {
+            ShowToast(Tr("Сначала восстановите незавершённый запрос.", "Resume the unresolved request first."), ToastKind.Warning);
             return;
         }
         if (ModelForRequest() is not { } model) return;

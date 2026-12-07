@@ -20,7 +20,7 @@ public partial class MainWindow
     sealed class TalkSession(ReplyLanguage fallbackLanguage)
     {
         internal readonly CancellationTokenSource Stop = new();
-        internal readonly Channel<TalkInput> Input = Channel.CreateUnbounded<TalkInput>();
+        internal readonly Channel<TalkInput> Input = Channel.CreateBounded<TalkInput>(new BoundedChannelOptions(8) { FullMode = BoundedChannelFullMode.Wait });
         internal readonly LinkedList<TalkInput> Announcements = [];
         internal readonly Queue<SharpServer.VoiceExchange> Recent = [];
         internal ServerConversation? RecentChat;
@@ -173,11 +173,14 @@ public partial class MainWindow
                                 continue;
                             }
                             finally { session.Recognizing = false; }
-                            turn.Token.ThrowIfCancellationRequested();
                             if (string.IsNullOrWhiteSpace(text)) continue;
                             input = new(text, [], false, ImproveDictation: _state.ImproveTalkDictation && RedactVoiceText(text) == text);
                         }
+                        if (_talk != session) continue;
+                        session.UnhandledDraft = input;
+                        turn.Token.ThrowIfCancellationRequested();
                         await HandleTalkInputAsync(session, engine, input, turn.Token);
+                        session.UnhandledDraft = null;
                     }
                     catch (OperationCanceledException) when (turn.IsCancellationRequested && !ct.IsCancellationRequested)
                     {
@@ -235,7 +238,14 @@ public partial class MainWindow
                             if (session.MicrophoneVersion == version && session.Turn == speaking) speaking.Cancel();
                         }, DispatcherPriority.Input);
                 }
-                void Phrase(float[] samples) => session.Input.Writer.TryWrite(new("", [], false, Samples: samples, MicrophoneVersion: version));
+                void Phrase(float[] samples)
+                {
+                    if (!session.Input.Writer.TryWrite(new("", [], false, Samples: samples, MicrophoneVersion: version)))
+                        _ = Dispatcher.InvokeAsync(() =>
+                        {
+                            if (_talk == session) ShowToast(Tr("Очередь речи заполнена. Повторите последнюю фразу.", "Speech queue is full. Please repeat the last phrase."), ToastKind.Warning);
+                        });
+                }
                 var recorder = _talkRecorder = await Task.Run(() => VoiceRecorder.Start(samples =>
                 {
                     if (Volatile.Read(ref session.MicrophoneVersion) == version) capture.Accept(samples, Interrupt, Phrase);
@@ -320,6 +330,7 @@ public partial class MainWindow
         ClearTalkRetry(session);
         RestoreQueuedTalkDrafts(session, null);
         if (session.UnhandledDraft is { } draft) RestoreTalkDraft(draft);
+        session.UnhandledDraft = null;
         TalkPanel.Visibility = Visibility.Collapsed;
         UpdateChangesPill();
         UpdateTalkDock(animate: false);
@@ -417,7 +428,7 @@ public partial class MainWindow
 
     void RestoreTalkDraft(TalkInput input)
     {
-        if (!input.Typed) return;
+        if (input.Announcement || input.Samples != null) return;
         if (input.Text.Length > 0)
             ComposerDraft = ComposerDraft.Length == 0 ? input.Text : input.Text + "\n\n" + ComposerDraft;
         if (input.Attachments.Count == 0) return;
@@ -481,6 +492,7 @@ public partial class MainWindow
         if (extra != null)
             text = (language == ReplyLanguage.Russian ? "Дополнительная задача. " : "Additional task. ") + extra.Title + ". " + text;
         var input = new TalkInput(text, [], false, language, Announcement: true, StillRelevant: stillRelevant, SpokenAnswer: answer != null);
+        if (session.Announcements.Count >= 16) session.Announcements.RemoveLast();
         if (stillRelevant == null) session.Announcements.AddLast(input);
         else session.Announcements.AddFirst(input);
     }
@@ -492,6 +504,7 @@ public partial class MainWindow
         if (input.Typed || input.Attachments.Count != 0 || _server is not { } server)
         {
             QueueTalkTask(input);
+            session.UnhandledDraft = null;
             return;
         }
         var owner = _agent;
@@ -511,7 +524,13 @@ public partial class MainWindow
             await SpeakTalkCueAsync(session, engine, language == ReplyLanguage.Russian ? "Ага, секунду." : "One moment.", language, ct);
         var turn = await classification;
         ct.ThrowIfCancellationRequested();
-        if (_talk != session || _agent != owner || session.MicrophoneMuted) return;
+        if (_talk != session || _agent != owner) return;
+        if (session.MicrophoneMuted)
+        {
+            RestoreTalkDraft(input);
+            session.UnhandledDraft = null;
+            return;
+        }
         var spoken = turn.Reply;
         switch (turn.Intent)
         {
@@ -526,6 +545,12 @@ public partial class MainWindow
                     input.Text.Trim().TrimEnd('.', '!', '?', '…'), StringComparison.OrdinalIgnoreCase))
                     spoken = language == ReplyLanguage.Russian ? "Я на связи. Слушаю тебя." : "I’m here and listening.";
                 break;
+            case "new_task":
+                var newContext = context.Length == 0 ? null : JsonSerializer.Serialize(context);
+                session.Recent.Clear();
+                QueueTalkTask(input with { VoiceDraft = new(turn.Edited, newContext) }, separate: active != null);
+                session.UnhandledDraft = null;
+                return;
             default:
                 if (ReferenceEquals(active, CurrentRun) && active?.AnswerQuestion?.Invoke(VoiceHandoff(input.Text, turn.Edited)) == true)
                     spoken = language == ReplyLanguage.Russian ? "Принял ответ." : "Got your answer.";
@@ -536,19 +561,27 @@ public partial class MainWindow
                         _ = DeliverVoiceGuidanceAsync(session, owner, active, VoiceHandoff(input.Text, turn.Edited));
                         spoken = language == ReplyLanguage.Russian ? "Передаю уточнение." : "Passing that clarification along.";
                     }
-                    else spoken = language == ReplyLanguage.Russian ? "Задача уже завершилась. Скажи, что нужно изменить." : "The task has finished. Tell me what you’d like to change.";
+                    else
+                    {
+                        RestoreTalkDraft(input);
+                        spoken = language == ReplyLanguage.Russian ? "Задача уже завершилась. Уточнение сохранено в поле ввода." : "The task has finished. Your clarification is saved in the composer.";
+                    }
                 }
                 else if (turn.Intent.Length == 0 && CurrentRun != null)
-                    spoken = language == ReplyLanguage.Russian ? "Сейчас не удалось разобрать фразу. Повтори, пожалуйста." : "I couldn’t process that. Please say it again.";
+                {
+                    RestoreTalkDraft(input);
+                    spoken = language == ReplyLanguage.Russian ? "Не удалось определить намерение. Фраза сохранена в поле ввода." : "I couldn’t determine the intent. Your phrase is saved in the composer.";
+                }
                 else
                 {
-                    var liveContext = recent.Length == 0 ? null : JsonSerializer.Serialize(recent);
+                    var liveContext = context.Length == 0 ? null : JsonSerializer.Serialize(context);
                     session.Recent.Clear();
-                    QueueTalkTask(input with { VoiceDraft = new(turn.Edited, liveContext) });
+                    QueueTalkTask(turn.Intent.Length == 0 ? input : input with { VoiceDraft = new(turn.Edited, liveContext) });
                     return;
                 }
                 break;
         }
+        session.UnhandledDraft = null;
         if (string.IsNullOrWhiteSpace(spoken)) return;
         session.Recent.Enqueue(new(ChatPresentation.Clip(turn.Edited ?? input.Text, 350), ChatPresentation.Clip(spoken, 350)));
         if (session.Recent.Count > 3) session.Recent.Dequeue();
@@ -596,8 +629,11 @@ public partial class MainWindow
         catch (OperationCanceledException) when (session.Stop.IsCancellationRequested) { return; }
         catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or JsonException)
         { App.LogError(ex); }
-        if (_talk == session)
-            AnnounceTalkTask(owner, "Не удалось передать уточнение в действующую задачу.", "I couldn’t pass the clarification to the running task.");
+        if (_talk == session && _agent == owner)
+        {
+            RestoreTalkDraft(new(text, [], false));
+            AnnounceTalkTask(owner, "Не удалось передать уточнение. Оно сохранено в поле ввода.", "I couldn’t pass the clarification. It is saved in the composer.");
+        }
     }
 
     void ClearTalkRetry(TalkSession session)
@@ -648,30 +684,29 @@ public partial class MainWindow
         });
     };
 
-    void QueueTalkTask(TalkInput input, bool recheck = false, bool separate = false)
+    void QueueTalkTask(TalkInput input, bool separate = false)
     {
-        if (separate)
+        if (separate && _agent.ChatPath != null)
         {
             if (ModelForRequest() is { } model) _ = RunExtraTaskAsync(input, model);
+            else RestoreTalkDraft(input);
             return;
         }
         if (!_talkTasks.TryGetValue(_agent, out var tasks)) _talkTasks[_agent] = tasks = new();
-        if (recheck && _cts is { } running)
+        if (tasks.Count >= 16)
         {
-            _talkTasks[_agent] = new([input, .. tasks]);
-            running.Cancel();
+            RestoreTalkDraft(input);
+            ShowToast(Tr("Очередь задач заполнена. Запрос сохранён в поле ввода.", "Task queue is full. Your request is saved in the composer."), ToastKind.Warning);
+            return;
         }
-        else
-        {
-            tasks.Enqueue(input);
-            if (_cts != null) ShowToast(Tr("Задача добавлена в очередь", "Task queued"));
-        }
+        tasks.Enqueue(input);
+        if (_cts != null) ShowToast(Tr("Задача добавлена в очередь", "Task queued"));
         StartQueuedTalkTask();
     }
 
     void StartQueuedTalkTask()
     {
-        if (_cts != null || ChatFileBusy || !_talkTasks.TryGetValue(_agent, out var tasks)) return;
+        if (_cts != null || ChatFileBusy || _agent.CanContinue || !_talkTasks.TryGetValue(_agent, out var tasks)) return;
         var input = tasks.Dequeue();
         if (tasks.Count == 0) _talkTasks.Remove(_agent);
         var text = input.TaskText ?? input.Text;

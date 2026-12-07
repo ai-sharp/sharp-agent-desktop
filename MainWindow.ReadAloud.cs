@@ -156,14 +156,16 @@ public partial class MainWindow
 
     async Task<string> SpokenAnswerAsync(string markdown, CancellationToken ct)
     {
+        var safe = VoiceDetail(markdown);
+        if (safe == null) return Tr("Полный ответ в чате.", "The full answer is in the chat.");
         if (_server is { } server && (markdown.Length >= 450 ||
             Regex.IsMatch(markdown, @"(?m)^ {0,3}(?:`{3,}|~{3,})|^\s*\|?.+\|.*\r?\n[ :|\-]*-[ :|\-]*$"))
-            && VoiceDetail(markdown) is { } safe)
+            )
         {
             var adapted = await server.AdaptVoiceTextAsync(safe, spoken: true, ct);
-            if (!string.IsNullOrWhiteSpace(adapted)) return adapted;
+            if (VoiceDetail(adapted) is { } cleaned) return cleaned;
         }
-        var plain = Regex.Replace(markdown, @"(?ms)^ {0,3}(?:`{3,}|~{3,}).*?(?:^ {0,3}(?:`{3,}|~{3,})[^\n]*|\z)", "");
+        var plain = Regex.Replace(safe, @"(?ms)^ {0,3}(?:`{3,}|~{3,}).*?(?:^ {0,3}(?:`{3,}|~{3,})[^\n]*|\z)", "");
         plain = Regex.Replace(plain, @"(?m)^\s*\|?[ :|\-]+\|\s*$|^ {0,3}(?:#{1,6}|[-*+]) +", "");
         plain = Regex.Replace(plain, @"!?\[([^\]]+)\]\([^\n)]*\)", "$1");
         plain = plain.Replace("`", "").Replace("**", "").Replace('|', ' ').Trim();

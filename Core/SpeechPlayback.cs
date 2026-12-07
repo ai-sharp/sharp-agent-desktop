@@ -29,7 +29,7 @@ static class SpeechPlayback
             Check(waveOutPrepareHeader(device, header, HeaderSize));
             prepared = true;
             started?.Invoke();
-            capture?.BeginPlayback(pcm, rate, isCue);
+            capture?.BeginPlayback(pcm, rate);
             ct.ThrowIfCancellationRequested();
             Check(waveOutWrite(device, header, HeaderSize));
             WaitHandle[] events = [signal, ct.WaitHandle];
@@ -43,7 +43,7 @@ static class SpeechPlayback
             {
                 if ((Marshal.ReadInt32(header, FlagsOffset) & HeaderDone) == 0) waveOutReset(device);
                 waveOutUnprepareHeader(device, header, HeaderSize);
-                capture?.EndPlayback(isCue);
+                capture?.EndPlayback();
             }
             waveOutClose(device);
             Marshal.FreeHGlobal(header);
