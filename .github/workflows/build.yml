@@ -12,7 +12,22 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
+      - name: Select Git object format
+        shell: pwsh
+        run: |
+          switch ($env:GITHUB_SHA.Length) {
+            40 { "GIT_DEFAULT_HASH=sha1" >> $env:GITHUB_ENV }
+            64 { "GIT_DEFAULT_HASH=sha256" >> $env:GITHUB_ENV }
+            default { throw "Unexpected Git object ID length" }
+          }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Verify checked-out revision
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw "Unexpected revision" }
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         id: dotnet
         with:
