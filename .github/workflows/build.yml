@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  EnableSourceControlManagerQueries: 'false'
+  EnableSourceLink: 'false'
+
 jobs:
   build:
     runs-on: windows-latest
